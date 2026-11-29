@@ -42,6 +42,7 @@ internal static class Program
         Run("moon maneuver node PNR basis and verification guard", MoonNodeFrameProjectionRegression);
         Run("Lambert Vallado 3D reference case", LambertVallado);
         Run("Lambert rejects invalid and degenerate boundary data", LambertInvalid);
+        Run("MAP coast read-only assessment wiring", MoonCoastReadOnlyRegression);
         Run("MAP adapter builds Lambert preview from body telemetry", LambertMapPreviewAdapter);
         Run("MAP adapter builds Lambert parking-ejection preview", LambertMapEjectionPreviewAdapter);
         Run("MAP adapter ranks Lambert candidates by parking ejection DV", ParkingAwareLambertAdapter);
@@ -2124,6 +2125,22 @@ internal static class Program
     }
 
 
+
+    private static void MoonCoastReadOnlyRegression()
+    {
+        string root = Environment.CurrentDirectory;
+        string engine = File.ReadAllText(Path.Combine(root, "KMC.Engine", "Navigation", "MoonCoastEvaluator.cs"));
+        string map = File.ReadAllText(Path.Combine(root, "KMC.MissionControl", "Pages", "MapPage.cs"));
+        string adapter = File.ReadAllText(Path.Combine(root, "KMC.MissionControl", "Navigation", "OrbitMapNavigationAdapter.cs"));
+        Check(engine.Contains("ClosestApproachDistanceMeters") &&
+              engine.Contains("EntryPeriapsisAltitudeMeters") &&
+              engine.Contains("KeplerPropagator.TryPropagate"), "moon coast propagator missing");
+        Check(adapter.Contains("TryAssessMoonCoast") &&
+              map.Contains("ASSESS COAST") && map.Contains("StartMoonCoastAssessment"),
+              "read-only coast action missing");
+        Check(!engine.Contains("ManeuverUplinkPacket") && !engine.Contains("Send("),
+              "coast assessment must never uplink");
+    }
     private static void HumanReadableMissionTimeDisplay()
     {
         /*

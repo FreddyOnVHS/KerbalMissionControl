@@ -269,6 +269,29 @@ namespace KMC.MissionControl.Navigation
 
         // 14.24.6: explicit moon route; never use interplanetary ejection here.
         // Preview only. The caller controls caching and never uplinks this result.
+
+        // 14.24.12a: diagnostic only. Does not create a node or search another departure.
+        public static bool TryAssessMoonCoast(OrbitMapPacket packet, OrbitMapBody moon,
+            out MoonCoastAssessment result)
+        {
+            result = null;
+            if (packet == null || moon == null || packet.ActiveOrbit == null ||
+                MoonTransferRoute.Classify(packet.ReferenceBodyName, moon.Name,
+                    moon.ParentName) != TransferRouteKind.SamePrimaryMoon ||
+                packet.Bodies == null) return false;
+            double mu = double.NaN;
+            for (int i = 0; i < packet.Bodies.Count; i++)
+                if (packet.Bodies[i] != null && string.Equals(packet.Bodies[i].Name,
+                    packet.ReferenceBodyName, StringComparison.OrdinalIgnoreCase))
+                { mu = packet.Bodies[i].GravParameter; break; }
+            if (!IsFinitePositive(mu)) return false;
+            CelestialBodyState target = ToBody(moon);
+            double horizon = target.Orbit != null ? target.Orbit.PeriodSeconds : double.NaN;
+            if (!IsFinitePositive(horizon)) horizon = 14.0 * 86400.0;
+            horizon = Math.Min(14.0 * 86400.0, horizon);
+            return MoonCoastEvaluator.TryAssess(ToElements(packet.ActiveOrbit), target,
+                mu, packet.UniversalTimeSeconds, horizon, out result);
+        }
         public static bool TryPlanMoonPreview(
             OrbitMapPacket packet, OrbitMapBody moon, double requestedPeRadius,
             out MoonTransferPlan plan)

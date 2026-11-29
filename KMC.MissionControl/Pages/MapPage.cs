@@ -49,6 +49,10 @@ namespace KMC.MissionControl.Pages
         private string _moonPreviewKey = string.Empty;
         private string _moonPreviewStatus = "SELECT CALCULATE TO SEARCH";
         private Rectangle _moonCalculateButton = Rectangle.Empty;
+        private Rectangle _coastAssessButton = Rectangle.Empty;
+        private MoonCoastAssessment _coastAssessment;
+        private string _coastAssessmentKey = string.Empty;
+        private string _coastAssessmentStatus = "PRESS ASSESS COAST";
         private OrbitMapPacket _moonPreviewPacket;
         private OrbitMapPacket _moonSolvedPacket;
         private OrbitMapBody _moonPreviewDestination;
@@ -94,6 +98,19 @@ namespace KMC.MissionControl.Pages
             using (SolidBrush brush = new SolidBrush(context.PhosphorColor)) context.Graphics.DrawString("ORBIT MAP", context.LargeFont, brush, b.Left, b.Top);
             using (SolidBrush brush = new SolidBrush(context.DimPhosphorColor)) context.Graphics.DrawString("FDO / TRAJECTORY", context.SmallFont, brush, b.Right - 250, b.Top + 6);
 
+            // KMC_NAVIGATION_PAUSED_NOTICE_2026_11
+            // The outbound midcourse correction feature is under development.
+            // Keep this warning visible only in MAP's TRANSFER tab.
+            if (_subpage == 1 && b.Width >= 830)
+            {
+                const string pendingNotice = "MIDCOURSE CORRECTION - DEVELOPMENT INCOMPLETE";
+                using (SolidBrush noticeBrush = new SolidBrush(Color.Orange))
+                {
+                    SizeF noticeSize = context.Graphics.MeasureString(pendingNotice, context.SmallFont);
+                    context.Graphics.DrawString(pendingNotice, context.SmallFont,
+                        noticeBrush, b.Right - noticeSize.Width - 12, b.Top + 44);
+                }
+            }
             DrawSubpageTabs(context, b);
 
             OrbitMapPacket packet;
@@ -165,6 +182,11 @@ namespace KMC.MissionControl.Pages
 
             if (_subpage == 1)
             {
+                if (!_coastAssessButton.IsEmpty && _coastAssessButton.Contains(q))
+                {
+                    StartMoonCoastAssessment();
+                    return true;
+                }
                 if (!_moonCalculateButton.IsEmpty && _moonCalculateButton.Contains(q))
                 {
                     StartMoonTransferCalculation();
@@ -204,6 +226,8 @@ namespace KMC.MissionControl.Pages
                     if (_transferBodyButtons[i].Contains(q))
                     {
                         _selectedTransferBodyName = _transferBodyNames[i];
+                        _coastAssessment = null;
+                        _coastAssessmentStatus = "PRESS ASSESS COAST";
                         _transferTargetPeriapsisAltitudeMeters = double.NaN;
                         _lastTransferPlanId = string.Empty;
                         _transferNodeActionText = "NO NODE REQUEST";
@@ -282,6 +306,7 @@ namespace KMC.MissionControl.Pages
             _transferBodyNames.Clear();
             _transferNodeCandidate = null;
             _moonCalculateButton = Rectangle.Empty;
+            _coastAssessButton = Rectangle.Empty;
             _currentTransferVesselId = packet != null
                 ? (packet.VesselId ?? string.Empty)
                 : string.Empty;
@@ -320,6 +345,7 @@ namespace KMC.MissionControl.Pages
             }
 
             DrawTransferHierarchy(context, packet, origin, systemPanel);
+            DrawCoastAssessment(context, packet, destination, systemPanel);
 
             int x = plannerPanel.Left + 12;
             int y = plannerPanel.Top + 36;
@@ -1183,6 +1209,63 @@ namespace KMC.MissionControl.Pages
             }
         }
 
+
+        // 14.24.12a: no propagation in Draw; operator explicitly assesses live coast.
+        private void DrawCoastAssessment(MissionRenderContext context,
+            OrbitMapPacket packet, OrbitMapBody destination, Rectangle panel)
+        {
+            _coastAssessButton = Rectangle.Empty;
+            if (destination == null ||
+                MoonTransferRoute.Classify(packet.ReferenceBodyName, destination.Name,
+                    destination.ParentName) != TransferRouteKind.SamePrimaryMoon) return;
+            int x = panel.Left + 20, y = panel.Bottom - 130;
+            if (y < panel.Top + 380) return; // Never overlap 16-body hierarchy.
+            _coastAssessButton = new Rectangle(x, y, 156, 24);
+            DrawButton(context, _coastAssessButton, "ASSESS COAST");
+            string key = packet.VesselId + "|" + destination.Name;
+            using (SolidBrush brush = new SolidBrush(context.DimPhosphorColor))
+            {
+                context.Graphics.DrawString("READ-ONLY / CURRENT ORBIT", context.SmallFont,
+                    brush, x, y + 28);
+                if (_coastAssessment == null || _coastAssessmentKey != key)
+                    context.Graphics.DrawString("PRESS ASSESS COAST FOR LIVE TRAJECTORY",
+                        context.SmallFont, brush, x, y + 48);
+                else
+                {
+                    MoonCoastAssessment a = _coastAssessment;
+                    context.Graphics.DrawString("CLOSEST " +
+                        (a.ClosestApproachDistanceMeters / 1000.0).ToString("0.0") +
+                        " KM / SOI " + (a.SoiRadiusMeters / 1000.0).ToString("0.0") + " KM",
+                        context.SmallFont, brush, x, y + 48);
+                    context.Graphics.DrawString(a.EntryResolved
+                        ? "SOI ENTRY PREDICTED / PE ALT " +
+                          (a.EntryPeriapsisAltitudeMeters / 1000.0).ToString("0.0") + " KM"
+                        : "NO SOI ENTRY RESOLVED / CHECK KSP PATCHES",
+                        context.SmallFont, brush, x, y + 68);
+                }
+                context.Graphics.DrawString("SAMPLED 2-BODY ESTIMATE / NO NODE",
+                    context.SmallFont, brush, x, y + 90);
+            }
+        }
+
+        private void StartMoonCoastAssessment()
+        {
+            OrbitMapPacket packet; DateTime received;
+            if (!OrbitMapSnapshotStore.TryGetLatest(out packet, out received) ||
+                packet == null || (DateTime.UtcNow - received).TotalSeconds > 3.0)
+            {
+                _coastAssessment = null;
+                _coastAssessmentStatus = "FRESH KSP TELEMETRY REQUIRED";
+                return;
+            }
+            OrbitMapBody destination = FindBody(packet.Bodies, _selectedTransferBodyName);
+            MoonCoastAssessment assessment;
+            _coastAssessment = OrbitMapNavigationAdapter.TryAssessMoonCoast(packet,
+                destination, out assessment) ? assessment : null;
+            _coastAssessmentKey = packet.VesselId + "|" + _selectedTransferBodyName;
+            _coastAssessmentStatus = _coastAssessment == null
+                ? "ASSESSMENT UNAVAILABLE" : "ASSESSMENT COMPLETE";
+        }
 
         // 14.24.6a: drawing never performs an orbital solve.
         private void DrawMoonTransferPreview(MissionRenderContext context,

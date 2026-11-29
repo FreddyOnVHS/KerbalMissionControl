@@ -50,6 +50,7 @@
     <Compile Include="Navigation\LambertTransferSearch.cs" />
     <Compile Include="Navigation\MoonTransferBootstrap.cs" />
     <Compile Include="Navigation\MoonEncounterEvaluator.cs" />
+    <Compile Include="Navigation\MoonCoastEvaluator.cs" />
     <Compile Include="Navigation\MoonPeriapsisOptimizer.cs" />
     <Compile Include="Navigation\MoonTransferPlanner.cs" />
     <Compile Include="Navigation\LambertParkingOrbitEjectionPlanner.cs" />
