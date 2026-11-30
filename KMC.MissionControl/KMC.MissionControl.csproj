@@ -180,6 +180,7 @@
     <Compile Include="Pages\MapPage.cs" />
     <Compile Include="Pages\CameraPage.cs" />
     <Compile Include="Pages\AscentPage.cs" />
+    <Compile Include="Pages\LandingPage.cs" />
     <Compile Include="Pages\IMissionPage.cs" />
     <Compile Include="Pages\IMissionPageCanvasProvider.cs" />
     <Compile Include="Pages\MissionPageContentProfile.cs" />

@@ -767,6 +767,10 @@ _orbitMapReceiver.SnapshotReceived +=
                 new AscentPage());
 
             _navigationBar.AddPage(
+                "LAND",
+                new LandingPage());
+
+            _navigationBar.AddPage(
                 "ORBIT",
                 new OrbitPage());
 
