@@ -51,6 +51,7 @@ namespace KMC.MissionControl
         private readonly OrbitMapTelemetryReceiver _orbitMapReceiver;
 
         private readonly MapPage _mapPage;
+        private readonly KerbcastCameraHost _cameraHost;
         private readonly LatestTelemetryBuffer _telemetryBuffer;
         private readonly FormsTimer _connectionTimer;
         private readonly FormsTimer _displayRefreshTimer;
@@ -162,6 +163,8 @@ namespace KMC.MissionControl
             _missionDisplay.SetPage(new AscentPage());
             _missionDisplay.UpdateTelemetry(initialTelemetry);
 
+            _cameraHost = new KerbcastCameraHost();
+            _missionDisplay.Controls.Add(_cameraHost);
             _displayPanel.Controls.Add(_missionDisplay);
             _displayPanel.Controls.Add(_navigationBar);
 
@@ -797,6 +800,9 @@ _orbitMapReceiver.SnapshotReceived +=
             _navigationBar.AddPage(
                 "SCHEM",
                 new SchematicPage());
+            _navigationBar.AddPage(
+                "CAM",
+                new CameraPage());
 
             _navigationBar.PageChanged +=
                 OnPageChanged;
@@ -806,6 +812,11 @@ _orbitMapReceiver.SnapshotReceived +=
             IMissionPage page,
             string title)
         {
+            if (string.Equals(title, "CAM", StringComparison.OrdinalIgnoreCase))
+                _cameraHost.Activate();
+            else
+                _cameraHost.Deactivate();
+
             _missionDisplay.SetPage(page);
             _missionDisplay.ScreenTitle = title + " DATA";
             _displayPanel.PanelTitle = title + " DISPLAY";
