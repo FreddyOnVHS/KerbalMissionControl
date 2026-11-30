@@ -51,7 +51,7 @@ namespace KMC.MissionControl
         private readonly OrbitMapTelemetryReceiver _orbitMapReceiver;
 
         private readonly MapPage _mapPage;
-        private readonly KerbcastCameraHost _cameraHost;
+        private readonly KcsCameraHost _cameraHost;
         private readonly LatestTelemetryBuffer _telemetryBuffer;
         private readonly FormsTimer _connectionTimer;
         private readonly FormsTimer _displayRefreshTimer;
@@ -163,7 +163,7 @@ namespace KMC.MissionControl
             _missionDisplay.SetPage(new AscentPage());
             _missionDisplay.UpdateTelemetry(initialTelemetry);
 
-            _cameraHost = new KerbcastCameraHost();
+            _cameraHost = new KcsCameraHost();
             _missionDisplay.Controls.Add(_cameraHost);
             _displayPanel.Controls.Add(_missionDisplay);
             _displayPanel.Controls.Add(_navigationBar);

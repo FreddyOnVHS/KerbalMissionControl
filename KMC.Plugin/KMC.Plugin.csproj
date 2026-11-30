@@ -46,6 +46,8 @@
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(KspManagedPath)\UnityEngine.CoreModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.IMGUIModule"><HintPath>$(KspManagedPath)\UnityEngine.IMGUIModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(KspManagedPath)\UnityEngine.InputLegacyModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(KspManagedPath)\UnityEngine.ScreenCaptureModule.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(KspManagedPath)\UnityEngine.ImageConversionModule.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="System" /><Reference Include="System.Core" /><Reference Include="System.Xml.Linq" /><Reference Include="System.Data.DataSetExtensions" /><Reference Include="Microsoft.CSharp" /><Reference Include="System.Data" /><Reference Include="System.Net.Http" /><Reference Include="System.Xml" />
   </ItemGroup>
 
@@ -60,6 +62,7 @@
     <Compile Include="Simulation\SimulatedPropellant.cs" />
     <Compile Include="Simulation\SimulatedResource.cs" />
     <Compile Include="TelemetrySender.cs" />
+    <Compile Include="Kcs\KcsFrameSender.cs" />
     <Compile Include="VelocityVectorTelemetrySender.cs" />
     <Compile Include="SolidFuelTelemetrySender.cs" />
     <Compile Include="EngineStateTelemetrySender.cs" />

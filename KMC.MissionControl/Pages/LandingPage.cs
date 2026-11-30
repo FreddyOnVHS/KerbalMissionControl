@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using KMC.MissionControl.Models;
+using KMC.MissionControl.Landing;
 using KMC.MissionControl.Rendering;
 using KMC.MissionControl.Rendering.Ascent;
 
 namespace KMC.MissionControl.Pages
 {
     /// <summary>
-    /// LAND 1: read-only landing instrumentation. No guidance commands, impact
+    /// LAND 2: read-only landing instrumentation and advisory idealized predictions. No commands, impact
     /// estimates, target solutions or gear-state assumptions are generated.
     /// Uses ASCENT's responsive engineering layout and existing telemetry only.
     /// </summary>
@@ -45,12 +46,17 @@ namespace KMC.MissionControl.Pages
             g.SmoothingMode = SmoothingMode.AntiAlias;
             bool data = telemetry != null && !string.IsNullOrWhiteSpace(telemetry.VesselName);
             if (data) RecordAltitude(telemetry);
+            LandingPrediction prediction = data
+                ? LandingPredictor.Evaluate(telemetry.RadarAltitude, telemetry.VerticalSpeed,
+                    telemetry.VesselMass, telemetry.CurrentThrust,
+                    telemetry.MaximumThrust, telemetry.ThrustToWeightRatio)
+                : new LandingPrediction();
             DrawHeading(g, context.ContentBounds, data ? telemetry.BodyName : "NO VESSEL DATA");
             DrawGraph(g, context, layout.Graph, data);
             DrawAttitude(g, context, layout.Navball, telemetry, data);
             DrawApproach(g, context, layout.OrbitTrend, telemetry, data);
-            DrawDirector(g, context, layout.FlightDirector, telemetry, data);
-            DrawPrediction(g, context, layout.Prediction, telemetry, data);
+            DrawDirector(g, context, layout.FlightDirector, telemetry, data, prediction);
+            DrawPrediction(g, context, layout.Prediction, telemetry, data, prediction);
             DrawFooter(g, context, layout.Footer, telemetry, data);
         }
 
@@ -128,7 +134,7 @@ namespace KMC.MissionControl.Pages
                 DrawText(g, "LANDING GUIDANCE  /  " + (body ?? ""), heading, b, r.Left + 14, r.Top + 9);
             using (Font small = new Font("Consolas", 8f))
             using (Brush b = new SolidBrush(Dim))
-                DrawText(g, "LAND 1  /  MONITOR ONLY", small, b, r.Right - 210, r.Top + 12);
+                DrawText(g, "LAND 2  /  ADVISORY ONLY", small, b, r.Right - 210, r.Top + 12);
         }
         private void DrawGraph(Graphics g, MissionRenderContext ctx, Rectangle r, bool data)
         {
@@ -151,17 +157,30 @@ namespace KMC.MissionControl.Pages
                 return;
             }
             double t0 = _history[0].Time, span = Math.Max(1, _history[_history.Count - 1].Time - t0);
-            double max = 1;
-            foreach (DescentSample sample in _history) max = Math.Max(max, sample.Altitude);
-            PointF[] points = new PointF[_history.Count];
+            // Auto-scale the most recent 90 seconds; preserve the lower terrain reference.
+            double windowStart = Math.Max(t0, _history[_history.Count - 1].Time - 90.0);
+            int first = 0;
+            while (first < _history.Count - 2 && _history[first].Time < windowStart) first++;
+            t0 = _history[first].Time;
+            span = Math.Max(1.0, _history[_history.Count - 1].Time - t0);
+            double minimum = double.PositiveInfinity, maximum = double.NegativeInfinity;
+            for (int i = first; i < _history.Count; i++)
+            {
+                minimum = Math.Min(minimum, _history[i].Altitude);
+                maximum = Math.Max(maximum, _history[i].Altitude);
+            }
+            double pad = Math.Max(5.0, (maximum - minimum) * 0.15);
+            minimum = Math.Max(0, minimum - pad);
+            maximum += pad;
+            PointF[] points = new PointF[_history.Count - first];
             for (int i = 0; i < points.Length; i++)
                 points[i] = new PointF(
-                    plot.Left + (float)((_history[i].Time - t0) / span * plot.Width),
-                    plot.Bottom - (float)(_history[i].Altitude / max * plot.Height));
+                    plot.Left + (float)((_history[i + first].Time - t0) / span * plot.Width),
+                    plot.Bottom - (float)((_history[i + first].Altitude - minimum) / (maximum - minimum) * plot.Height));
             using (Pen trace = new Pen(Color.FromArgb(115, 211, 183), 1.6f))
                 g.DrawLines(trace, points);
             using (Brush b = new SolidBrush(Dim))
-                DrawText(g, "ACTUAL  /  NO LANDING TARGET SET", ctx.SmallFont, b, r.Left + 10, r.Bottom - 23);
+                DrawText(g, "ACTUAL  /  LAST 90 S  /  ADVISORY ONLY", ctx.SmallFont, b, r.Left + 10, r.Bottom - 23);
         }
         private static void DrawAttitude(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data)
         {
@@ -230,7 +249,7 @@ namespace KMC.MissionControl.Pages
             Pair(g, r, ctx.SmallFont, "MISS", "---", 1, 1);
             Pair(g, r, ctx.SmallFont, "LAT / LON", "---", 2, 1);
         }
-        private static void DrawDirector(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data)
+        private static void DrawDirector(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data, LandingPrediction prediction)
         {
             Panel(g, r, "FLIGHT DIRECTOR / DESCENT", ctx.SmallFont);
             string vs = data ? Metric(t.VerticalSpeed, "M/S", 1) : "---";
@@ -241,10 +260,10 @@ namespace KMC.MissionControl.Pages
             Pair(g, r, ctx.SmallFont, "VERT VEL", vs, 1);
             Pair(g, r, ctx.SmallFont, "HORIZ VEL", hs, 2);
             Pair(g, r, ctx.SmallFont, "TGT ALT", "---", 3);
-            Pair(g, r, ctx.SmallFont, "BRAKE CMD", "NOT ACTIVE", 4, 2, Amber);
-            Pair(g, r, ctx.SmallFont, "STATUS", "MONITOR", 5);
+            Pair(g, r, ctx.SmallFont, "BRAKE", prediction.BrakingAvailable ? "ADVISORY" : "UNAVAILABLE", 4, 2, Amber);
+            Pair(g, r, ctx.SmallFont, "STATUS", prediction.Status, 5, 2, prediction.Status.StartsWith("BRAKE") ? Amber : Green);
         }
-        private static void DrawPrediction(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data)
+        private static void DrawPrediction(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data, LandingPrediction prediction)
         {
             Panel(g, r, "LANDING PREDICTION / ENGINE", ctx.SmallFont);
             // LAND 1b: reserve extra space between the heading and the data rows.
@@ -253,10 +272,10 @@ namespace KMC.MissionControl.Pages
             Pair(g, rows, ctx.SmallFont, "THRUST", data ? Positive(t.MaximumThrust, "N", 0) : "---", 1);
             Pair(g, rows, ctx.SmallFont, "MASS", data ? Positive(t.VesselMass, "KG", 0) : "---", 2);
             Pair(g, rows, ctx.SmallFont, "THROTTLE", data ? Positive(t.Throttle*100, "%", 0) : "---", 3);
-            Pair(g, rows, ctx.SmallFont, "STOP DIST", "---", 4);
-            Pair(g, rows, ctx.SmallFont, "FUEL NEED", "---", 5);
-            Pair(g, rows, ctx.SmallFont, "IMPACT ETA", "---", 6);
-            Pair(g, rows, ctx.SmallFont, "GEAR", "NOT TELEMETRED", 7, 2, Amber);
+            Pair(g, rows, ctx.SmallFont, "STOP DIST", Positive(prediction.StopDistance, "M", 1), 4);
+            Pair(g, rows, ctx.SmallFont, "REQ THR", Positive(prediction.RequiredThrottle * 100, "%", 0), 5, 2, prediction.RequiredThrottle > 1 ? Amber : Green);
+            Pair(g, rows, ctx.SmallFont, prediction.GravityKnown ? "IMPACT ETA" : "LINEAR ETA", Positive(prediction.ImpactSeconds, "S", 1), 6);
+            Pair(g, rows, ctx.SmallFont, "BURN ALT", Positive(prediction.BurnStartAltitude, "M", 1), 7, 2, Amber);
         }
         private static void DrawFooter(Graphics g, MissionRenderContext ctx, Rectangle r, MissionTelemetry t, bool data)
         {
