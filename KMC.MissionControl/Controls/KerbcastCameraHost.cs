@@ -10,7 +10,7 @@ using System.Windows.Forms;
 namespace KMC.MissionControl.Controls
 {
     /// <summary>
-    /// CAM 3: configurable Kerbcast endpoint, with local defaults and CAM 2 presentation.
+    /// CAM 4: named feeds, IVA view orientation, feedback, and camera change handling.
     /// WebView2 remains reflection-loaded to preserve startup if unavailable.
     /// All styling and rotation are applied to the embedded viewer only.
     /// </summary>
@@ -34,7 +34,11 @@ namespace KMC.MissionControl.Controls
         private readonly Button _rotate;
         private readonly Button _reset;
         private readonly Timer _presentationTimer;
-        private readonly bool[] _rotated = new bool[8];
+        private readonly bool[] _rotated = new bool[16];
+        private readonly Label _feedback;
+        private DateTime _feedbackUntilUtc;
+        private int _knownVideoCount = -1;
+        private int _healthTicks;
         private Control _browser;
         private bool _browserAttempted;
         private bool _scriptRunning;
@@ -48,7 +52,7 @@ namespace KMC.MissionControl.Controls
             Padding = new Padding(14);
             Visible = false;
 
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 140,
+            Panel header = new Panel { Dock = DockStyle.Top, Height = 165,
                 BackColor = Color.FromArgb(11, 30, 36) };
             Label title = new Label { Text = "CAM / SPACECRAFT VIDEO  |  KERBCAST",
                 ForeColor = Color.FromArgb(179, 224, 237),
@@ -61,44 +65,45 @@ namespace KMC.MissionControl.Controls
 
             _retry = CreateButton("RECONNECT", 120);
             _retry.Top = 9;
-            _retry.Click += delegate { RefreshConnection(); };
+            _retry.Click += delegate { ShowFeedback("RECONNECT REQUESTED"); RefreshConnection(); };
 
             Label feedLabel = new Label { Text = "DISPLAY FEED", AutoSize = true,
                 ForeColor = Color.FromArgb(166, 194, 205),
                 Font = new Font("Consolas", 10.0f, FontStyle.Bold),
                 Left = 14, Top = 63 };
-            _feedPicker = new ComboBox { Left = 132, Top = 57, Width = 110,
+            _feedPicker = new ComboBox { Left = 132, Top = 57, Width = 240,
                 Height = 27, DropDownStyle = ComboBoxStyle.DropDownList,
                 FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(21, 39, 47),
                 ForeColor = Color.FromArgb(190, 235, 238),
                 Font = new Font("Consolas", 10.0f) };
-            for (int i = 1; i <= _rotated.Length; ++i)
-                _feedPicker.Items.Add("FEED " + i.ToString());
+            _feedPicker.Items.Add("DETECTING CAMERAS...");
             _feedPicker.SelectedIndex = 0;
 
             _rotate = CreateButton("ROTATE 180", 128);
-            _rotate.Left = 255;
+            _rotate.Left = 385;
             _rotate.Top = 55;
             _rotate.Click += delegate
             {
                 if (_feedPicker.SelectedIndex < 0) return;
                 int index = _feedPicker.SelectedIndex;
                 _rotated[index] = !_rotated[index];
+                ShowFeedback("ROTATION UPDATED FOR " + _feedPicker.SelectedItem);
                 RefreshViewerPresentation();
             };
             _reset = CreateButton("RESET FEED", 122);
-            _reset.Left = 392;
+            _reset.Left = 522;
             _reset.Top = 55;
             _reset.Click += delegate
             {
                 if (_feedPicker.SelectedIndex < 0) return;
                 _rotated[_feedPicker.SelectedIndex] = false;
+                ShowFeedback("ORIENTATION RESET FOR " + _feedPicker.SelectedItem);
                 RefreshViewerPresentation();
             };
-            Label note = new Label { Text = "VIEW-ONLY ROTATION / FEEDS NUMBERED IN VIEWER ORDER",
+            Label note = new Label { Text = "VIEW-ONLY ORIENTATION / INCLUDES IVA CREW FEEDS",
                 ForeColor = Color.FromArgb(115, 164, 182),
                 Font = new Font("Consolas", 8.5f),
-                AutoSize = true, Left = 529, Top = 64 };
+                AutoSize = true, Left = 660, Top = 64 };
             header.Resize += delegate {
                 _retry.Left = Math.Max(4, header.ClientSize.Width - _retry.Width - 14);
             };
@@ -142,6 +147,7 @@ namespace KMC.MissionControl.Controls
             _localEndpoint.Click += delegate {
                 _hostInput.Text = DefaultHost; _portInput.Value = DefaultPort;
                 ApplyEndpoint();
+                ShowFeedback("LOCAL CAMERA HOST SELECTED: 127.0.0.1:8088");
             };
             header.Controls.Add(endpointLabel);
             header.Controls.Add(_hostInput);
@@ -149,6 +155,11 @@ namespace KMC.MissionControl.Controls
             header.Controls.Add(_portInput);
             header.Controls.Add(_applyEndpoint);
             header.Controls.Add(_localEndpoint);
+            _feedback = new Label { Text = "CAM 4 READY / LOCAL VIDEO VIEWER",
+                ForeColor = Color.FromArgb(115, 164, 182),
+                Font = new Font("Consolas", 9.0f),
+                AutoSize = true, Left = 14, Top = 139 };
+            header.Controls.Add(_feedback);
             LoadEndpoint();
 
             _browserContainer = new Panel { Dock = DockStyle.Fill,
@@ -157,7 +168,12 @@ namespace KMC.MissionControl.Controls
             Controls.Add(header);
 
             _presentationTimer = new Timer { Interval = 1800 };
-            _presentationTimer.Tick += delegate { RefreshViewerPresentation(); };
+            _presentationTimer.Tick += delegate {
+                if (DateTime.UtcNow > _feedbackUntilUtc)
+                    _feedback.Text = "CAM 4 / CONNECTION AND VIDEO MONITORING";
+                if (++_healthTicks % 3 == 0) ProbeServer();
+                RefreshViewerPresentation();
+            };
         }
 
         private static Button CreateButton(string text, int width)
@@ -185,6 +201,13 @@ namespace KMC.MissionControl.Controls
             _presentationTimer.Stop();
             Visible = false;
             ++_probeGeneration;
+        }
+
+        private void ShowFeedback(string message)
+        {
+            if (IsDisposed) return;
+            _feedback.Text = message;
+            _feedbackUntilUtc = DateTime.UtcNow.AddSeconds(5);
         }
 
         public void RefreshConnection()
@@ -290,6 +313,7 @@ namespace KMC.MissionControl.Controls
             }
             _cameraHostName = host;
             _cameraPort = port;
+            ShowFeedback("CONNECTING TO " + host + ":" + port);
             _serverOnline = false;
             ++_probeGeneration;
             // Save per-user rather than in the Git repository or KSP GameData.
@@ -325,6 +349,10 @@ namespace KMC.MissionControl.Controls
             });
             if (IsDisposed || !Visible || generation != _probeGeneration) return;
             _serverOnline = connected;
+            if (!connected) {
+                _knownVideoCount = -1;
+                ShowFeedback("KERBCAST HOST UNREACHABLE - CHECK ADDRESS AND PORT");
+            }
             if (_browser == null)
                 _status.Text = connected ? "WEBVIEW2 NOT AVAILABLE" : "KERBCAST OFFLINE / WEBVIEW2 UNAVAILABLE";
             else
@@ -356,14 +384,51 @@ namespace KMC.MissionControl.Controls
                 string script = "var kmcFlips=" + flags.ToString() + ";" + ViewerScript;
                 Task<string> task = execute.Invoke(core, new object[] { script }) as Task<string>;
                 if (task == null) return;
-                string countJson = await task;
+                string resultJson = await task;
                 if (IsDisposed || !Visible || !_serverOnline) return;
+                // JavaScript returns a pipe-delimited URI-encoded label list.
+                // No JSON dependency is introduced into the WinForms project.
+                string payload = (resultJson ?? string.Empty).Trim('"');
+                string[] values = payload.Split('|');
                 int count;
-                if (int.TryParse((countJson ?? string.Empty).Trim('"'), out count))
+                if (values.Length >= 1 && int.TryParse(values[0], out count) && count >= 0)
+                {
+                    if (count != _knownVideoCount) {
+                        if (_knownVideoCount >= 0)
+                            ShowFeedback(count > _knownVideoCount
+                                ? "CAMERA VIEW ADDED / UPDATED LIST"
+                                : "CAMERA VIEW REMOVED / UPDATED LIST");
+                        _knownVideoCount = count;
+                    }
+                    int selected = _feedPicker.SelectedIndex;
+                    int displayCount = Math.Min(count, _rotated.Length);
+                    bool changed = _feedPicker.Items.Count != displayCount;
+                    string[] names = new string[displayCount];
+                    for (int i = 0; i < displayCount; ++i)
+                    {
+                        string encoded = (i + 1 < values.Length) ? values[i + 1] : string.Empty;
+                        string label = Uri.UnescapeDataString(encoded);
+                        if (string.IsNullOrWhiteSpace(label)) label = "FEED " + (i + 1);
+                        names[i] = label;
+                        if (!changed && !_feedPicker.Items[i].Equals(label)) changed = true;
+                    }
+                    if (changed)
+                    {
+                        _feedPicker.BeginUpdate();
+                        try {
+                            _feedPicker.Items.Clear();
+                            _feedPicker.Items.AddRange(names);
+                            if (displayCount > 0)
+                                _feedPicker.SelectedIndex = Math.Max(0, Math.Min(selected, displayCount - 1));
+                        }
+                        finally { _feedPicker.EndUpdate(); }
+                    }
+                    _rotate.Enabled = _reset.Enabled = displayCount > 0;
                     _status.Text = count == 0
-                        ? "KERBCAST ONLINE / NO VIDEO ELEMENTS - CHECK CAMERA SELECTION"
+                        ? "KERBCAST ONLINE / NO ACTIVE VIDEO - ADD OR SELECT A CAMERA"
                         : "KERBCAST ONLINE / " + count.ToString() +
-                          " VIDEO VIEW(S) / CAM 2 DARK VIEWER";
+                          " VIDEO VIEW(S) / CAM 4 NAMED FEEDS";
+                }
             }
             catch (Exception ex)
             {
@@ -373,7 +438,7 @@ namespace KMC.MissionControl.Controls
             finally { _scriptRunning = false; }
         }
 
-        // Purely cosmetic changes to the embedded localhost Kerbcast page.
+        // View-only changes to the embedded Kerbcast page (local or configured host).
         // Feed rotation changes only the rendered video, never KSP orientation.
         private const string ViewerScript = @"
 (function() {
@@ -408,7 +473,66 @@ namespace KMC.MissionControl.Controls
       video.style.transform = kmcFlips[index] ? 'rotate(180deg)' : '';
       video.style.transformOrigin = 'center center';
     });
-    return videos.length;
+    // Derive labels from Kerbcast's visible card controls where possible.
+    // Never depend on undocumented classes for the actual video stream.
+    var names = [];
+    videos.forEach(function(video, index) {
+      var name = '';
+      var node = video.parentElement;
+      for (var depth = 0; node && depth < 5 && !name; depth++, node = node.parentElement) {
+        var labels = node.querySelectorAll('button,[title],[aria-label]');
+        for (var j = 0; j < Math.min(labels.length, 12); j++) {
+          var candidate = (labels[j].getAttribute('aria-label') ||
+            labels[j].getAttribute('title') || labels[j].textContent || '').trim();
+          if (candidate && candidate.length < 55 &&
+              !/^(remove|close|pin|settings|fullscreen|rotate|more|camera)$/i.test(candidate)) {
+            name = candidate.replace(/\s+/g, ' ').substring(0, 42);
+            break;
+          }
+        }
+      }
+      // Crew caption text can be a sibling of <video>, not a video ancestor.
+      // Read the visible text nearest the bottom of *this* video tile.
+      // No identity, surname, or crew position is hardcoded.
+      if (!name || /^spotlight this feed$/i.test(name) ||
+          name === 'IVA CREW VIEW' || name === 'UNNAMED CAMERA') {
+        var crewLabel = '';
+        var videoRect = video.getBoundingClientRect();
+        if (videoRect.width > 10 && videoRect.height > 10) {
+          var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          var textNode, examined = 0, bestScore = 1e9;
+          while ((textNode = walker.nextNode()) && examined++ < 4000) {
+            var caption = (textNode.nodeValue || '').replace(/\s+/g, ' ').trim();
+            if (caption.length < 2 || caption.length > 48 ||
+                !/^[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,3}$/.test(caption) ||
+                /^(IVA|CREW|Spotlight this feed|Add camera|Remove all cameras|Kerbcast|REC|NavCam)$/i.test(caption))
+              continue;
+            var textElement = textNode.parentElement;
+            if (!textElement || textElement.closest('button,a,[role=button],select'))
+              continue;
+            var r = textElement.getBoundingClientRect();
+            if (r.width < 1 || r.height < 1 || r.width > videoRect.width + 24)
+              continue;
+            var centerX = r.left + r.width / 2;
+            if (centerX < videoRect.left + 2 || centerX > videoRect.right - 2 ||
+                r.top < videoRect.top - 5 || r.bottom > videoRect.bottom + 24)
+              continue;
+            // The caption is normally overlaid at the bottom of its own tile.
+            // Favor bottom-aligned, two-word captions over center-screen labels.
+            var distance = Math.abs(videoRect.bottom - r.bottom);
+            var score = distance + (caption.indexOf(' ') >= 0 ? 0 : 18);
+            if (score < bestScore && distance < Math.max(65, videoRect.height * 0.33)) {
+              crewLabel = caption;
+              bestScore = score;
+            }
+          }
+        }
+        name = crewLabel || 'IVA CREW VIEW';
+      }
+      if (!name) name = 'UNNAMED CAMERA';
+      names.push(encodeURIComponent('FEED ' + (index + 1) + ' / ' + name));
+    });
+    return videos.length + '|' + names.join('|');
   } catch (e) { return -1; }
 })()
 ";
