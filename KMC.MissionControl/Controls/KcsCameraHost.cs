@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace KMC.MissionControl.Controls
 {
-    // KCS 1.3: KSP-layered capture and per-camera trim with server acknowledgement and encoded-frame fingerprint.
+    // KCS 1.4a: higher-quality KSP-layered capture with per-camera trim, timing diagnostics, and bounded transport.
     // Network polling and image updates are serialized on the WinForms UI thread.
     public sealed class KcsCameraHost : Panel
     {
@@ -50,7 +50,7 @@ namespace KMC.MissionControl.Controls
             BackColor = Color.FromArgb(6, 18, 24);
             Visible = false;
             Panel header = new Panel { Dock = DockStyle.Top, Height = 127, BackColor = Color.FromArgb(11, 30, 36) };
-            Label title = new Label { Text = "KCS 1.3 / KSP LAYERED CAMERA",
+            Label title = new Label { Text = "KCS 1.4a / KSP LAYERED CAMERA",
                 ForeColor = Color.FromArgb(179, 224, 237), Font = new Font("Consolas", 14f, FontStyle.Bold),
                 Left = 12, Top = 7, AutoSize = true };
             _status = new Label { Text = "WAITING FOR KSP / KCS CAMERA SERVICE",
@@ -217,7 +217,7 @@ namespace KMC.MissionControl.Controls
             if (_lastFrameUtc == DateTime.MinValue || (DateTime.UtcNow - _lastFrameUtc).TotalSeconds > 3)
                 _status.Text = "WAITING FOR CAMERA PART / CHECK HULLCAM VDS INSTALL";
             else
-                _status.Text = "MOUNTED CAMERA / 480x270 / TARGET 2 FPS / FRAMES: " + _frames +
+                _status.Text = "MOUNTED CAMERA / 640x360 / TARGET 2 FPS / JPEG Q50 / FRAMES: " + _frames +
                     " / SELECTED " + (_views.SelectedIndex + 1) + " / KSP ACK " +
                     (_confirmedIndex < 0 ? "---" : (_confirmedIndex + 1).ToString()) + " / " + _views.SelectedItem;
         }

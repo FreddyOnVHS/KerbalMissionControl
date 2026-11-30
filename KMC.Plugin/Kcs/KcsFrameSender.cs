@@ -9,15 +9,15 @@ using UnityEngine;
 
 namespace KMC.Plugin.Kcs
 {
-    // KCS 1.3: native KSP multi-layer camera capture (near/far/scaled/galaxy).
+    // KCS 1.4a: higher-quality native KSP multi-layer capture with bounded allocation and capture timing.
     // A bounded, loopback-only request/fragment protocol. No Kerbcast dependency.
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class KcsFrameSender : MonoBehaviour
     {
         private const int RequestPort = 5060;
         private const int FramePort = 5061;
-        private const int Width = 480;
-        private const int Height = 270;
+        private const int Width = 640;
+        private const int Height = 360;
         private const int ChunkPayload = 1200;
         private const float CapturePeriod = 0.5f;
         private const float RequestExpiry = 2.5f;
@@ -69,7 +69,7 @@ namespace KMC.Plugin.Kcs
                 _frameTarget = new IPEndPoint(IPAddress.Loopback, FramePort);
                 GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
                 _eventSubscribed = true;
-                Debug.Log("[KCS] 1.3 KSP multi-layer camera service ready");
+                Debug.Log("[KCS] 1.4a KSP multi-layer camera service ready");
             }
             catch (Exception ex)
             {
@@ -129,6 +129,7 @@ namespace KMC.Plugin.Kcs
         private IEnumerator CaptureFrame()
         {
             yield return new WaitForEndOfFrame();
+            System.Diagnostics.Stopwatch captureTimer = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 if (_ending || _frames == null || Time.realtimeSinceStartup - _lastRequest >= RequestExpiry)
@@ -218,12 +219,14 @@ namespace KMC.Plugin.Kcs
                     RenderTexture.active = _target;
                     _readback.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
                     _readback.Apply(false, false);
-                    byte[] jpeg = _readback.EncodeToJPG(45);
+                    byte[] jpeg = _readback.EncodeToJPG(50);
+                    captureTimer.Stop();
                     _lastImageHash = ComputeImageHash(jpeg);
                     SendGeometry(_selectedView, selected, _camera.transform.position,
                         _camera.transform.forward, transformName, diagnosticPose,
                         _lastImageHash, jpeg == null ? 0 : jpeg.Length,
-                        _yawTrim, _pitchTrim, _camera.fieldOfView, _reverseView);
+                        _yawTrim, _pitchTrim, _camera.fieldOfView, _reverseView,
+                        captureTimer.Elapsed.TotalMilliseconds);
                     SendFragments(jpeg, _selectedView);
                 }
                 finally { RenderTexture.active = previous; }
@@ -320,20 +323,20 @@ namespace KMC.Plugin.Kcs
         }
         private void SendGeometry(int index, MountedCamera mounted, Vector3 position,
             Vector3 forward, string transformName, bool poseTest, uint imageHash, int bytes,
-            short yawTrim, short pitchTrim, float fov, bool reverseView)
+            short yawTrim, short pitchTrim, float fov, bool reverseView, double captureMs)
         {
             if (_frames == null || _frameTarget == null) return;
             // KCSD: [4 bytes magic] [camera index] [UTF8 diagnostic line].
             // Sent on main thread before a matching image. Local diagnostics only.
             string line = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "KSP CAM {0:00} | {1} | POSE {2} | POS {3:0.0},{4:0.0},{5:0.0} | DIR {6:0.00},{7:0.00},{8:0.00} | IMG {9:X8} / {10}B | XF {11} | TRIM Y{12:+0;-0;0} P{13:+0;-0;0} | FOV {14:0} | OPTIC {15} | {16}",
+                "KSP CAM {0:00} | {1} | POSE {2} | POS {3:0.0},{4:0.0},{5:0.0} | DIR {6:0.00},{7:0.00},{8:0.00} | IMG {9:X8} / {10}B | XF {11} | TRIM Y{12:+0;-0;0} P{13:+0;-0;0} | FOV {14:0} | OPTIC {15} | {16} | CAP {17:0.0}MS",
                 index + 1, mounted.Label, poseTest ? "TEST+90" : "NORMAL",
                 position.x, position.y, position.z,
                 forward.x, forward.y, forward.z, imageHash, bytes,
                 string.IsNullOrEmpty(transformName) ? "PART" : transformName,
-                yawTrim, pitchTrim, fov, reverseView ? "REVERSED" : "NATIVE", _layerDescription);
+                yawTrim, pitchTrim, fov, reverseView ? "REVERSED" : "NATIVE", _layerDescription, captureMs);
             byte[] detail = Encoding.UTF8.GetBytes(line);
-            int size = Math.Min(210, detail.Length);
+            int size = Math.Min(512, detail.Length);
             byte[] packet = new byte[size + 5];
             packet[0] = (byte)'K'; packet[1] = (byte)'C';
             packet[2] = (byte)'S'; packet[3] = (byte)'D'; packet[4] = (byte)index;
@@ -406,23 +409,25 @@ namespace KMC.Plugin.Kcs
             int count = (jpeg.Length + ChunkPayload - 1) / ChunkPayload;
             if (count <= 0 || count > 210) return;
             uint id = ++_frameId;
+            // One reusable datagram buffer per frame instead of one managed allocation
+            // per fragment. UdpClient.Send completes the synchronous copy before reuse.
+            byte[] packet = new byte[13 + ChunkPayload];
+            Buffer.BlockCopy(Magic, 0, packet, 0, 4);
+            packet[4] = (byte)(id & 255);
+            packet[5] = (byte)((id >> 8) & 255);
+            packet[6] = (byte)((id >> 16) & 255);
+            packet[7] = (byte)((id >> 24) & 255);
+            packet[10] = (byte)count;
+            packet[11] = (byte)(count >> 8);
+            packet[12] = (byte)cameraIndex; // server-authoritative selected camera
             for (int i = 0; i < count && !_ending; ++i)
             {
                 int offset = i * ChunkPayload;
                 int size = Math.Min(ChunkPayload, jpeg.Length - offset);
-                byte[] packet = new byte[13 + size];
-                Buffer.BlockCopy(Magic, 0, packet, 0, 4);
-                packet[4] = (byte)(id & 255);
-                packet[5] = (byte)((id >> 8) & 255);
-                packet[6] = (byte)((id >> 16) & 255);
-                packet[7] = (byte)((id >> 24) & 255);
                 packet[8] = (byte)i;
                 packet[9] = (byte)(i >> 8);
-                packet[10] = (byte)count;
-                packet[11] = (byte)(count >> 8);
-                packet[12] = (byte)cameraIndex; // server-authoritative selected camera
                 Buffer.BlockCopy(jpeg, offset, packet, 13, size);
-                _frames.Send(packet, packet.Length, _frameTarget);
+                _frames.Send(packet, 13 + size, _frameTarget);
             }
         }
 
