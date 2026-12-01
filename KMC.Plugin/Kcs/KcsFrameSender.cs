@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace KMC.Plugin.Kcs
 {
-    // KCS 1.4b: 5 FPS native KSP multi-layer capture with bounded allocation and capture timing.
+    // KCS 1.4c: 10 FPS native KSP multi-layer capture with bounded allocation and capture timing.
     // A bounded, loopback-only request/fragment protocol. No Kerbcast dependency.
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class KcsFrameSender : MonoBehaviour
@@ -19,7 +19,7 @@ namespace KMC.Plugin.Kcs
         private const int Width = 640;
         private const int Height = 360;
         private const int ChunkPayload = 1200;
-        private const float CapturePeriod = 0.2f;
+        private const float CapturePeriod = 0.1f;
         private const float RequestExpiry = 2.5f;
         private const float CatalogPeriod = 1f;
         private float _lastCatalog = -100f;
@@ -69,7 +69,7 @@ namespace KMC.Plugin.Kcs
                 _frameTarget = new IPEndPoint(IPAddress.Loopback, FramePort);
                 GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
                 _eventSubscribed = true;
-                Debug.Log("[KCS] 1.4b KSP multi-layer camera service ready");
+                Debug.Log("[KCS] 1.4c KSP multi-layer camera service ready");
             }
             catch (Exception ex)
             {
