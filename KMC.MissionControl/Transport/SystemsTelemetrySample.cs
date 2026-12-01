@@ -16,6 +16,14 @@ namespace KMC.MissionControl.Transport
         public double ElectricChargeCapacity { get; set; }
         public double MaximumThermalRatio { get; set; }
         public bool IsDocked { get; set; }
+        // Optional ECI 1.0.3 tail; old KMCSYS1 packets remain valid.
+        public bool EciEvidenceAvailable { get; set; }
+        public string EciVesselId { get; set; }
+        public string EciVesselName { get; set; }
+        public string EciSituation { get; set; }
+        public string EciEpoch { get; set; }
+        public long EciStageSeparations { get; set; }
+        public long EciSrbSeparations { get; set; }
 
         public bool AttributionTelemetryAvailable { get; set; }
 

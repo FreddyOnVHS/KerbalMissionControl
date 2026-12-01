@@ -93,8 +93,81 @@ internal static class Program
         Run("ECI additional fault re-arms; recovery does not", EciAlarmAdditional);
         Run("ECI recovered unacknowledged fault remains until ACK", EciAlarmHistory);
         Run("ECI vessel reset clears alarm history", EciAlarmReset);
+        Run("ECI authoritative flight situation classification", EciFlightSituation);
+        Run("ECI resource thresholds reject invalid telemetry", EciResourceThresholds);
+        Run("ECI separation counters baseline, advance and reset", EciSeparationCounters);
+        Run("ECI systems packet legacy and extension compatibility", EciSystemsPacketCompatibility);
+        Run("ECI equipment fault distinct from flameout", EciEquipmentFault);
         Console.WriteLine("{0} passed, {1} failed", passed, failed);
         Environment.ExitCode = failed == 0 ? 0 : 1;
+    }
+
+    private static void EciFlightSituation()
+    {
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("LANDED", 0) == "phase.landed", "landed");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("PRELAUNCH", 0) == "phase.landed", "pad");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("ORBITING", -100) == "phase.orbit", "orbital descent");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("FLYING", 0) == "", "hover is not landed");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("SUB_ORBITAL", -10) == "phase.descent", "descent");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase("FLYING", 10) == "phase.ascent", "ascent");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.FlightPhase(null, 0) == "", "unknown situation");
+    }
+    private static void EciResourceThresholds()
+    {
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.IsLowResource(15, 100), "inclusive threshold");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsLowResource(16, 100), "above threshold");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsLowResource(0, 0), "no resource");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsLowResource(-1, 100), "negative data");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsLowResource(0, double.PositiveInfinity), "infinite capacity");
+    }
+    private static void EciSeparationCounters()
+    {
+        var tracker = new KMC.MissionControl.Controls.EciSeparationTracker(); bool stage, srb;
+        tracker.Update("A", 4, 2, out stage, out srb); Check(!stage && !srb, "initial baseline");
+        tracker.Update("A", 5, 2, out stage, out srb); Check(stage && !srb, "stage separation");
+        tracker.Update("A", 6, 3, out stage, out srb); Check(stage && srb, "solid separation");
+        tracker.Update("A", 6, 3, out stage, out srb); Check(!stage && !srb, "duplicate packet");
+        tracker.Update("A", 5, 2, out stage, out srb); Check(!stage && !srb, "late packet");
+        tracker.Update("A", 6, 3, out stage, out srb); Check(!stage && !srb, "late packet rearmed event");
+        tracker.Update("B", 9, 5, out stage, out srb); Check(!stage && !srb, "new epoch");
+        tracker.Reset(); tracker.Update("B", 10, 6, out stage, out srb); Check(!stage && !srb, "reconnect baseline");
+    }
+    private static void EciEquipmentFault()
+    {
+        var status = new KMC.Engine.Propulsion.PropulsionStatusModel();
+        var type = status.GetType();
+        type.GetProperty("Available").SetValue(status, true, null);
+        type.GetProperty("FlameoutEngineCount").SetValue(status, 1, null);
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "flameout alone is not equipment fault");
+        type.GetProperty("SyntheticFeedPressureDegraded").SetValue(status, true, null);
+        type.GetProperty("ExactFeedPathDegradedEngineCount").SetValue(status, 1, null);
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "feed advisory alone asserted engine fault");
+        type.GetProperty("SyntheticFeedFlowLost").SetValue(status, true, null);
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "complete feed loss not recognized");
+        type.GetProperty("SyntheticFeedFlowLost").SetValue(status, false, null);
+        type.GetProperty("ExactFeedPathLostEngineCount").SetValue(status, 1, null);
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "exact feed loss not recognized");
+        type.GetProperty("ExactFeedPathLostEngineCount").SetValue(status, 0, null);
+        type.GetProperty("StartInhibitedEngineCount").SetValue(status, 1, null);
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "start inhibit not recognized");
+        type.GetProperty("Available").SetValue(status, false, null);
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.HasEquipmentFault(status), "unavailable status asserted fault");
+    }
+    private static void EciSystemsPacketCompatibility()
+    {
+        var method = typeof(KMC.MissionControl.Transport.TelemetryTransport).GetMethod("TryParseSystems", BindingFlags.Static | BindingFlags.NonPublic);
+        Check(method != null, "parser missing");
+        object[] args = { "KMCSYS1|10|100|0.5|1|", null };
+        Check((bool)method.Invoke(null, args), "legacy packet rejected");
+        var sample = (KMC.MissionControl.Transport.SystemsTelemetrySample)args[1];
+        Check(!sample.EciEvidenceAvailable && sample.IsDocked && sample.ElectricChargeAmount == 10, "legacy sample changed");
+        string id = Guid.NewGuid().ToString(), epoch = Guid.NewGuid().ToString();
+        args = new object[] { "KMCSYS1|10|100|0.5|1||ECI-1.0.3|" + id + "|Test%20Vessel|ORBITING|" + epoch + "|2|1", null };
+        Check((bool)method.Invoke(null, args), "extension rejected");
+        sample = (KMC.MissionControl.Transport.SystemsTelemetrySample)args[1];
+        Check(sample.EciEvidenceAvailable && sample.EciVesselId == id && sample.EciVesselName == "Test Vessel" && sample.EciSituation == "ORBITING" && sample.EciStageSeparations == 2 && sample.EciSrbSeparations == 1, "extension lost");
+        args = new object[] { "KMCSYS1|10|100|0.5|1||ECI-1.0.3|bad|Test|ORBITING|bad|2|1", null };
+        Check((bool)method.Invoke(null, args) && !((KMC.MissionControl.Transport.SystemsTelemetrySample)args[1]).EciEvidenceAvailable, "malformed extension broke core telemetry");
     }
 
     private static void EciAlarmAck()

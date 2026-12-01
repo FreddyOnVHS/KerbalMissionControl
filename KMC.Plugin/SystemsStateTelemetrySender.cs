@@ -17,6 +17,19 @@ namespace KMC.Plugin
         private const float SendIntervalSeconds = 0.1f;
         private const int SystemsTelemetryPort = 5091;
         private const string ProtocolId = "KMCSYS1";
+        private const string EciExtension = "ECI-1.0.3";
+        private string _eciVesselId = string.Empty;
+        private string _eciEpoch = string.Empty;
+        private int _eciStage;
+        private double _eciMet = double.NaN;
+        private float _eciStageWindowUntil = -1f;
+        private long _eciStageSeparations, _eciSrbSeparations;
+        private readonly Dictionary<uint, Part> _eciParts = new Dictionary<uint, Part>();
+        private readonly Dictionary<uint, Part> _eciNextParts = new Dictionary<uint, Part>();
+        private readonly HashSet<uint> _eciSolidParts = new HashSet<uint>();
+        private readonly HashSet<uint> _eciNextSolidParts = new HashSet<uint>();
+        private readonly Dictionary<uint, Part> _eciPending = new Dictionary<uint, Part>();
+        private readonly HashSet<uint> _eciPendingSolid = new HashSet<uint>();
 
         private UdpClient _udpClient;
         private IPEndPoint _endpoint;
@@ -77,6 +90,9 @@ namespace KMC.Plugin
                     out amount,
                     out capacity);
 
+                // ECI failure must not interrupt established power telemetry.
+                try { UpdateEciEvidence(vessel); }
+                catch (Exception) { _eciVesselId = string.Empty; _eciEpoch = string.Empty; }
                 string message =
                     string.Join(
                         "|",
@@ -98,7 +114,14 @@ namespace KMC.Plugin
                                 : "0",
                             ElectricalAttributionTelemetry
                                 .BuildEncodedPayload(
-                                    vessel)
+                                    vessel),
+                            EciExtension,
+                            _eciVesselId,
+                            Uri.EscapeDataString(vessel.vesselName ?? string.Empty),
+                            vessel.situation.ToString(),
+                            _eciEpoch,
+                            _eciStageSeparations.ToString(CultureInfo.InvariantCulture),
+                            _eciSrbSeparations.ToString(CultureInfo.InvariantCulture)
                         });
 
                 byte[] payload =
@@ -116,6 +139,78 @@ namespace KMC.Plugin
                     "[KMC] Systems-state send failed: " +
                     ex);
             }
+        }
+
+        // Physical separation evidence: removed parts must still exist on another vessel.
+        // Count only within the staging window, not ignition-only stage decrements or destruction.
+        private void UpdateEciEvidence(Vessel vessel)
+        {
+            string id = vessel.id.ToString();
+            double met = vessel.missionTime;
+            int stage = vessel.currentStage;
+            float now = Time.realtimeSinceStartup;
+            bool reset = _eciVesselId != id || (!double.IsNaN(_eciMet) && met < _eciMet - 0.5);
+            if (reset)
+            {
+                _eciVesselId = id;
+                _eciEpoch = Guid.NewGuid().ToString("N");
+                _eciStageSeparations = _eciSrbSeparations = 0;
+                _eciStageWindowUntil = -1f;
+                _eciParts.Clear(); _eciSolidParts.Clear();
+                _eciPending.Clear(); _eciPendingSolid.Clear();
+            }
+            if (!reset && stage < _eciStage) _eciStageWindowUntil = now + 2f;
+            _eciNextParts.Clear(); _eciNextSolidParts.Clear();
+            if (vessel.parts != null)
+            {
+                foreach (Part part in vessel.parts)
+                {
+                    if (part == null) continue;
+                    _eciNextParts[part.flightID] = part;
+                    if (IsEciSolidBooster(part)) _eciNextSolidParts.Add(part.flightID);
+                }
+            }
+            if (!reset && now <= _eciStageWindowUntil)
+            {
+                foreach (var pair in _eciParts)
+                {
+                    if (_eciNextParts.ContainsKey(pair.Key)) continue;
+                    _eciPending[pair.Key] = pair.Value;
+                    if (_eciSolidParts.Contains(pair.Key)) _eciPendingSolid.Add(pair.Key);
+                }
+                bool separated = false, solidSeparated = false;
+                var resolved = new List<uint>();
+                foreach (var pair in _eciPending)
+                {
+                    Part part = pair.Value;
+                    if (_eciNextParts.ContainsKey(pair.Key) || part == null) { resolved.Add(pair.Key); continue; }
+                    if (part.vessel == null || part.vessel == vessel) continue;
+                    separated = true;
+                    solidSeparated |= _eciPendingSolid.Contains(pair.Key);
+                    resolved.Add(pair.Key);
+                }
+                foreach (uint key in resolved) { _eciPending.Remove(key); _eciPendingSolid.Remove(key); }
+                if (separated) _eciStageSeparations++;
+                if (solidSeparated) _eciSrbSeparations++;
+            }
+            else { _eciPending.Clear(); _eciPendingSolid.Clear(); }
+            _eciParts.Clear(); _eciSolidParts.Clear();
+            foreach (var pair in _eciNextParts) _eciParts[pair.Key] = pair.Value;
+            _eciSolidParts.UnionWith(_eciNextSolidParts);
+            _eciStage = stage; _eciMet = met;
+        }
+
+        private static bool IsEciSolidBooster(Part part)
+        {
+            if (part.Modules == null) return false;
+            foreach (PartModule module in part.Modules)
+            {
+                ModuleEngines engine = module as ModuleEngines;
+                if (engine == null || engine.propellants == null) continue;
+                foreach (Propellant propellant in engine.propellants)
+                    if (propellant != null && string.Equals(propellant.name, "SolidFuel", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
 
         private static void ReadElectricCharge(

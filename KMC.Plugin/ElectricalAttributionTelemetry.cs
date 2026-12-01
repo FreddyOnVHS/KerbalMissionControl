@@ -226,14 +226,12 @@ namespace KMC.Plugin
                 IsKnownProducerType(
                     fullTypeName))
             {
-                AddDeclaredProducer(
-                    part,
-                    fullTypeName,
-                    output.Rate,
-                    destination,
-                    enabled,
-                    activeKnown,
-                    active);
+                ModuleAlternator alternator = module as ModuleAlternator;
+                if (alternator != null)
+                    AddAlternatorProducer(part, alternator, output.Rate, destination, enabled);
+                else
+                    AddDeclaredProducer(part, fullTypeName, output.Rate,
+                        destination, enabled, activeKnown, active);
             }
 
             ResourceRate input =
@@ -354,6 +352,34 @@ namespace KMC.Plugin
 
             destination.Add(
                 entry);
+        }
+
+        private static bool _eciAlternatorLogged;
+
+        private static void AddAlternatorProducer(Part part, ModuleAlternator alternator,
+            double configuredRate, IList<Entry> destination, bool enabled)
+        {
+            if (!_eciAlternatorLogged)
+            {
+                _eciAlternatorLogged = true;
+                UnityEngine.Debug.Log("[KMC] ECI-1.0.3a alternator outputRate telemetry active.");
+            }
+            // KSP 1.12 exposes the live ModuleAlternator.outputRate field.
+            // Do not infer generation from battery net flow or commanded throttle.
+            // Disabled modules produce no usable output, regardless of cached rate.
+            enabled = enabled && alternator.moduleIsEnabled;
+            double rate = enabled ? alternator.outputRate : 0.0;
+            bool known = !double.IsNaN(rate) && !double.IsInfinity(rate) && rate >= 0.0;
+            Entry entry = NewEntry(part, "P", "Alternator",
+                known ? "MeasuredCurrent" : "DeclaredMaximum");
+            entry.Enabled = enabled;
+            entry.MaximumKnown = true;
+            entry.MaximumRate = Math.Max(0.0, configuredRate);
+            entry.CurrentKnown = known;
+            entry.CurrentRate = known ? rate : 0.0;
+            entry.ActiveKnown = known;
+            entry.Active = known && rate > 0.000001;
+            destination.Add(entry);
         }
 
         private static void AddDeclaredProducer(

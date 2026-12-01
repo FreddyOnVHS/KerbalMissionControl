@@ -64,8 +64,12 @@
     <Compile Include="Controls\MissionDisplay.cs">
       <SubType>Component</SubType>
     </Compile>
-    <Compile Include="Controls\KerbcastCameraHost.cs" />
-    <Compile Include="Controls\KcsCameraHost.cs" />
+    <Compile Include="Controls\KerbcastCameraHost.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="Controls\KcsCameraHost.cs">
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="Controls\MissionSummary.cs">
       <SubType>Component</SubType>
     </Compile>

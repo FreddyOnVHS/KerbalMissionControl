@@ -647,6 +647,29 @@ namespace KMC.MissionControl.Transport
                         "1"
                 };
 
+            // ECI extension is optional and never invalidates the legacy power sample.
+            Guid vesselId, epoch;
+            long stageSeparations, srbSeparations;
+            if (fields.Length >= 13 && fields[6] == "ECI-1.0.3" &&
+                Guid.TryParse(fields[7], out vesselId) && vesselId != Guid.Empty &&
+                Guid.TryParse(fields[10], out epoch) && epoch != Guid.Empty &&
+                long.TryParse(fields[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out stageSeparations) && stageSeparations >= 0 &&
+                long.TryParse(fields[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out srbSeparations) && srbSeparations >= 0 &&
+                srbSeparations <= stageSeparations)
+            {
+                try
+                {
+                    sample.EciVesselId = vesselId.ToString();
+                    sample.EciVesselName = Uri.UnescapeDataString(fields[8]);
+                    sample.EciSituation = fields[9];
+                    sample.EciEpoch = epoch.ToString();
+                    sample.EciStageSeparations = stageSeparations;
+                    sample.EciSrbSeparations = srbSeparations;
+                    sample.EciEvidenceAvailable = !string.IsNullOrWhiteSpace(sample.EciVesselName);
+                }
+                catch (UriFormatException) { sample.EciEvidenceAvailable = false; }
+            }
+
             sample.AttributionTelemetryAvailable =
                 fields.Length >= 6;
 

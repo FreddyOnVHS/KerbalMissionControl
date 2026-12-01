@@ -41,6 +41,53 @@ namespace KMC.MissionControl.Controls
         public void Reset() { _active.Clear(); _pending.Clear(); }
     }
 
+    // Pure annunciator rules, separate from WinForms painting.
+    public static class EciIndicatorRules
+    {
+        public static bool IsLowResource(double amount, double capacity)
+        {
+            return !double.IsNaN(amount) && !double.IsInfinity(amount) && amount >= 0 &&
+                !double.IsNaN(capacity) && !double.IsInfinity(capacity) && capacity > 0.0001 && amount / capacity <= 0.15;
+        }
+        public static string FlightPhase(string situation, double verticalSpeed)
+        {
+            if (string.Equals(situation, "LANDED", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(situation, "SPLASHED", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(situation, "PRELAUNCH", StringComparison.OrdinalIgnoreCase)) return "phase.landed";
+            if (string.Equals(situation, "ORBITING", StringComparison.OrdinalIgnoreCase)) return "phase.orbit";
+            if (!string.Equals(situation, "FLYING", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(situation, "SUB_ORBITAL", StringComparison.OrdinalIgnoreCase)) return string.Empty;
+            if (double.IsNaN(verticalSpeed) || double.IsInfinity(verticalSpeed)) return string.Empty;
+            return verticalSpeed >= 5 ? "phase.ascent" : verticalSpeed <= -5 ? "phase.descent" : string.Empty;
+        }
+        public static bool HasEquipmentFault(KMC.Engine.Propulsion.PropulsionStatusModel status)
+        {
+            return status != null && status.Available &&
+                (status.StartInhibitedEngineCount > 0 || status.ThrustDegradedEngineCount > 0 ||
+                 status.ThrustUnstableEngineCount > 0 || status.ThrustIndicationFaultEngineCount > 0 ||
+                 status.SyntheticFeedFlowLost || status.ExactFeedPathLostEngineCount > 0);
+        }
+    }
+
+    public sealed class EciSeparationTracker
+    {
+        private string _epoch;
+        private long _stage, _srb;
+        public string Epoch { get { return _epoch; } }
+        public void Reset() { _epoch = null; _stage = _srb = 0; }
+        public void Update(string epoch, long stage, long srb, out bool stageEvent, out bool srbEvent)
+        {
+            stageEvent = srbEvent = false;
+            if (string.IsNullOrEmpty(epoch) || stage < 0 || srb < 0 || srb > stage) { Reset(); return; }
+            if (_epoch == epoch)
+            {
+                if (stage < _stage || srb < _srb) return; // Ignore delayed UDP packets.
+                stageEvent = stage > _stage; srbEvent = srb > _srb;
+            }
+            _epoch = epoch; _stage = stage; _srb = srb;
+        }
+    }
+
     public sealed class MissionSummary : Control
     {
         private const int NormalAnnunciatorHeight = 180;
@@ -250,6 +297,7 @@ namespace KMC.MissionControl.Controls
             SystemsTelemetrySample sample = SystemsTelemetryProvider == null
                 ? null : SystemsTelemetryProvider();
             if (sample == null) return new SystemsStateSnapshot();
+            if (sample.EciEvidenceAvailable && !MatchesEciVessel(sample)) return new SystemsStateSnapshot();
             double age = (DateTime.UtcNow - sample.ReceivedUtc).TotalSeconds;
             if (age < 0.0 || age >= 2.0 || sample.ReceivedUtc < _sessionStartUtc) return new SystemsStateSnapshot();
             return new SystemsStateSnapshot
@@ -329,11 +377,7 @@ namespace KMC.MissionControl.Controls
 
         private bool _alarmFlashOn = true;
 
-        private bool _stageTrackingInitialized;
-        private int _previousStage;
-
-        private bool _srbTrackingInitialized;
-        private int _previousSrbBoosterCount;
+        private readonly EciSeparationTracker _separations = new EciSeparationTracker();
 
         private DateTime _stageSeparationUntilUtc =
             DateTime.MinValue;
@@ -607,7 +651,6 @@ namespace KMC.MissionControl.Controls
             _hadLiveTelemetry = true;
             _telemetry = telemetry;
             _lastTelemetryUtc = receivedUtc;
-            UpdateTimedMissionEvents();
             EvaluateLiveIndicators();
             Invalidate();
         }
@@ -632,8 +675,7 @@ namespace KMC.MissionControl.Controls
         }
         private void ResetEvents()
         {
-            _stageTrackingInitialized = false;
-            _srbTrackingInitialized = false;
+            _separations.Reset();
             _stageSeparationUntilUtc = DateTime.MinValue;
             _srbSeparationUntilUtc = DateTime.MinValue;
         }
@@ -1580,6 +1622,7 @@ namespace KMC.MissionControl.Controls
             {
                 EvaluateFlightPhaseIndicators();
                 EvaluatePropulsionIndicators();
+                UpdateTimedMissionEvents();
                 EvaluateTimedEventIndicators();
                 EvaluateGuidanceIndicators();
                 EvaluateResourceIndicators();
@@ -1605,71 +1648,29 @@ namespace KMC.MissionControl.Controls
                 _hadLiveTelemetry && !linkOnline);
         }
 
+        private bool MatchesEciVessel(SystemsTelemetrySample sample)
+        {
+            return sample != null && sample.EciEvidenceAvailable &&
+                string.Equals(sample.EciVesselName, _vesselName, StringComparison.Ordinal) &&
+                (string.IsNullOrEmpty(_vesselId) || SameVessel(sample.EciVesselId, _vesselId));
+        }
+
+        private SystemsTelemetrySample ReadEciEvidence()
+        {
+            var sample = SystemsTelemetryProvider == null ? null : SystemsTelemetryProvider();
+            return MatchesEciVessel(sample) && Fresh(sample.ReceivedUtc, 2.0) &&
+                sample.ReceivedUtc >= _sessionStartUtc ? sample : null;
+        }
+
         private void UpdateTimedMissionEvents()
         {
-            int currentStage =
-                _telemetry.CurrentStage;
-
-            if (!_stageTrackingInitialized)
-            {
-                _stageTrackingInitialized =
-                    true;
-
-                _previousStage =
-                    currentStage;
-            }
-            else
-            {
-                if (currentStage <
-                    _previousStage)
-                {
-                    _stageSeparationUntilUtc =
-                        DateTime.UtcNow +
-                        TimeSpan.FromSeconds(
-                            TimedEventSeconds);
-                }
-
-                _previousStage =
-                    currentStage;
-            }
-
-            SolidFuelTelemetrySnapshot solidFuel =
-                SolidFuelTelemetryStore.GetSnapshot();
-
-            if (!Fresh(solidFuel.TimestampUtc, 2.0) || solidFuel.TimestampUtc < _sessionStartUtc)
-            {
-                _srbTrackingInitialized = false;
-                _srbSeparationUntilUtc = DateTime.MinValue;
-                return;
-            }
-            int boosterCount =
-                Math.Max(
-                    0,
-                    solidFuel.BoosterCount);
-
-            if (!_srbTrackingInitialized)
-            {
-                _srbTrackingInitialized =
-                    true;
-
-                _previousSrbBoosterCount =
-                    boosterCount;
-            }
-            else
-            {
-                if (_previousSrbBoosterCount > 0 &&
-                    boosterCount <
-                        _previousSrbBoosterCount)
-                {
-                    _srbSeparationUntilUtc =
-                        DateTime.UtcNow +
-                        TimeSpan.FromSeconds(
-                            TimedEventSeconds);
-                }
-
-                _previousSrbBoosterCount =
-                    boosterCount;
-            }
+            var sample = ReadEciEvidence();
+            if (sample == null) { ResetEvents(); return; }
+            if (_separations.Epoch != null && _separations.Epoch != sample.EciEpoch) ResetEvents();
+            bool stageEvent, srbEvent;
+            _separations.Update(sample.EciEpoch, sample.EciStageSeparations, sample.EciSrbSeparations, out stageEvent, out srbEvent);
+            if (stageEvent) _stageSeparationUntilUtc = DateTime.UtcNow.AddSeconds(TimedEventSeconds);
+            if (srbEvent) _srbSeparationUntilUtc = DateTime.UtcNow.AddSeconds(TimedEventSeconds);
         }
 
         private void EvaluateTimedEventIndicators()
@@ -1718,160 +1719,44 @@ namespace KMC.MissionControl.Controls
 
         private void EvaluateFlightPhaseIndicators()
         {
-            double radarAltitude =
-                Math.Max(
-                    0.0,
-                    _telemetry.RadarAltitude);
-
-            double verticalSpeed =
-                _telemetry.VerticalSpeed;
-
-            double horizontalSpeed =
-                Math.Abs(
-                    _telemetry.HorizontalSpeed);
-
-            bool landed =
-                radarAltitude <= 5.0 &&
-                Math.Abs(
-                    verticalSpeed) <= 2.0 &&
-                horizontalSpeed <= 2.0;
-
-            bool orbit =
-                !landed &&
-                _telemetry.Apoapsis > 0.0 &&
-                _telemetry.Periapsis > 0.0;
-
-            bool ascent =
-                !landed &&
-                !orbit &&
-                verticalSpeed >= 5.0;
-
-            bool descent =
-                !landed &&
-                !orbit &&
-                verticalSpeed <= -5.0;
-
-            SetLampActive(
-                "phase.landed",
-                landed);
-
-            SetLampActive(
-                "phase.orbit",
-                orbit);
-
-            SetLampActive(
-                "phase.ascent",
-                ascent);
-
-            SetLampActive(
-                "phase.descent",
-                descent);
+            var sample = ReadEciEvidence();
+            string phase = sample == null ? string.Empty : EciIndicatorRules.FlightPhase(sample.EciSituation, _telemetry.VerticalSpeed);
+            foreach (string id in new[] { "phase.landed", "phase.orbit", "phase.ascent", "phase.descent" })
+                SetLampActive(id, id == phase);
         }
 
         private void EvaluatePropulsionIndicators()
         {
-            DateTime engineReceivedUtc;
-            System.Collections.Generic.Dictionary<
-                uint,
-                EngineStateTelemetry> engines =
-                    EngineStateTelemetryStore.GetSnapshot(out engineReceivedUtc);
-
-            bool hasPerEngineTelemetry =
-                engines.Count > 0 && Fresh(engineReceivedUtc, 2.0) && engineReceivedUtc >= _sessionStartUtc;
-            if (!hasPerEngineTelemetry) engines.Clear();
-
-            bool liquidIgnited =
-                false;
-
-            bool liquidProducing =
-                false;
-
-            bool liquidFlameout =
-                false;
-
-            foreach (
-                EngineStateTelemetry engine
-                in engines.Values)
+            DateTime received;
+            var engines = EngineStateTelemetryStore.GetSnapshot(out received);
+            bool ignition = false, main = false, flameout = false, srb = false;
+            if (Fresh(received, 2.0) && received >= _sessionStartUtc)
             {
-                if (engine == null ||
-                    engine.IsSolidBooster)
+                foreach (var engine in engines.Values)
                 {
-                    continue;
-                }
-
-                if (engine.OperatingState ==
-                        EngineOperatingState.Ignited ||
-                    engine.OperatingState ==
-                        EngineOperatingState.Producing)
-                {
-                    liquidIgnited =
-                        true;
-                }
-
-                if (engine.OperatingState ==
-                        EngineOperatingState.Producing &&
-                    engine.CurrentThrust >
-                        0.05)
-                {
-                    liquidProducing =
-                        true;
-                }
-
-                if (engine.OperatingState ==
-                    EngineOperatingState.Flameout)
-                {
-                    liquidFlameout =
-                        true;
+                    if (engine == null) continue;
+                    bool producing = engine.OperatingState == EngineOperatingState.Producing && engine.CurrentThrust > 0.01;
+                    if (engine.IsSolidBooster) { srb |= producing; continue; }
+                    ignition |= engine.OperatingState == EngineOperatingState.Ignited || producing;
+                    main |= producing;
+                    flameout |= engine.OperatingState == EngineOperatingState.Flameout;
                 }
             }
-
-            if (!hasPerEngineTelemetry)
+            // No aggregate fallback: it cannot distinguish liquid engines from solid boosters.
+            SetLampActive("prop.engine_ignition", ignition);
+            SetLampActive("prop.main_engine", main);
+            SetLampActive("prop.srb_burn", srb);
+            SetLampActive("prop.flameout", flameout);
+            AnalysisPipelineResult result;
+            bool fault = false;
+            if (EngineeringSnapshotStore.TryGetLatest(out result) && result != null && result.Snapshot != null)
             {
-                /*
-                 * Preserve useful behavior during receiver startup. Once the
-                 * first per-engine packet arrives, propulsion lamps become
-                 * fully type-aware and SRBs cannot trigger liquid-engine
-                 * indications.
-                 */
-                liquidIgnited =
-                    _telemetry.IgnitedEngineCount >
-                        0;
-
-                liquidProducing =
-                    _telemetry.ProducingThrustEngineCount >
-                        0 &&
-                    _telemetry.CurrentThrust >
-                        0.05;
-
-                liquidFlameout =
-                    _telemetry.FlameoutEngineCount >
-                        0;
+                var snapshot = result.Snapshot;
+                if (snapshot.Vessel != null && SameVessel(snapshot.Vessel.VesselId, _vesselId) &&
+                    Fresh(snapshot.GeneratedUtc, 4.0) && snapshot.GeneratedUtc >= _sessionStartUtc && snapshot.Propulsion != null)
+                    fault = EciIndicatorRules.HasEquipmentFault(snapshot.Propulsion.Status);
             }
-
-            SetLampActive(
-                "prop.engine_ignition",
-                liquidIgnited);
-
-            SetLampActive(
-                "prop.main_engine",
-                liquidProducing);
-
-            SolidFuelTelemetrySnapshot solidFuel =
-                SolidFuelTelemetryStore.GetSnapshot();
-
-            SetLampActive(
-                "prop.srb_burn",
-                Fresh(solidFuel.TimestampUtc, 2.0) && solidFuel.TimestampUtc >= _sessionStartUtc &&
-                solidFuel.BurningBoosterCount >
-                    0);
-
-            SetLampActive(
-                "prop.flameout",
-                liquidFlameout);
-
-            SetLampActive(
-                "prop.engine_fault",
-                liquidFlameout);
+            SetLampActive("prop.engine_fault", fault);
         }
 
         private void EvaluateSystemsIndicators()
@@ -1929,8 +1814,8 @@ namespace KMC.MissionControl.Controls
             SetLampActive(
                 "resource.low_mono",
                 IsLowResource(
-                    _telemetry.StageMonopropellantAmount,
-                    _telemetry.StageMonopropellantCapacity));
+                    _telemetry.TotalMonopropellantAmount,
+                    _telemetry.TotalMonopropellantCapacity));
         }
 
         private void EvaluateLoadIndicators()
@@ -2047,19 +1932,9 @@ namespace KMC.MissionControl.Controls
             return Fresh(_lastTelemetryUtc, 2.0);
         }
 
-        private static bool IsLowResource(
-            double amount,
-            double capacity)
+        private static bool IsLowResource(double amount, double capacity)
         {
-            if (capacity <= 0.0001)
-            {
-                return false;
-            }
-
-            return
-                amount /
-                capacity <=
-                0.15;
+            return EciIndicatorRules.IsLowResource(amount, capacity);
         }
 
         private void SetLampActive(
