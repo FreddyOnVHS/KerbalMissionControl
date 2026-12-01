@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace KMC.MissionControl.Controls
 {
-    // KCS 1.4d: 720p / 15 FPS camera capture with measured display throughput.
+    // KCS 1.5.1: selectable camera quality with measured display throughput.
     // Network polling and image updates are serialized on the WinForms UI thread.
     public sealed class KcsCameraHost : Panel
     {
@@ -20,6 +20,11 @@ namespace KMC.MissionControl.Controls
         private string _geometryText = "WAITING FOR KSP CAMERA GEOMETRY";
         private int _confirmedIndex = -1;
         private readonly ComboBox _views;
+        private readonly ComboBox _quality;
+        private int Profile { get { return _quality == null || _quality.SelectedIndex < 0 ? 2 : _quality.SelectedIndex; } }
+        private int ProfileWidth { get { return Profile == 0 ? 480 : Profile == 1 ? 640 : 1280; } }
+        private int ProfileHeight { get { return Profile == 0 ? 270 : Profile == 1 ? 360 : 720; } }
+        private int ProfileFps { get { return Profile == 0 ? 5 : Profile == 1 ? 10 : 15; } }
         private readonly CheckBox _poseTest;
         private readonly CheckBox _reverseView;
         private readonly System.Collections.Generic.Dictionary<string, bool> _reverseByCamera =
@@ -58,7 +63,7 @@ namespace KMC.MissionControl.Controls
             BackColor = Color.FromArgb(6, 18, 24);
             Visible = false;
             Panel header = new Panel { Dock = DockStyle.Top, Height = 127, BackColor = Color.FromArgb(11, 30, 36) };
-            Label title = new Label { Text = "KCS 1.4d / KSP LAYERED CAMERA",
+            Label title = new Label { Text = "KCS 1.5.1 / KSP LAYERED CAMERA",
                 ForeColor = Color.FromArgb(179, 224, 237), Font = new Font("Consolas", 14f, FontStyle.Bold),
                 Left = 12, Top = 7, AutoSize = true };
             _status = new Label { Text = "WAITING FOR KSP / KCS CAMERA SERVICE",
@@ -107,6 +112,15 @@ namespace KMC.MissionControl.Controls
             header.Controls.Add(yawLabel); header.Controls.Add(_yaw);
             header.Controls.Add(pitchLabel); header.Controls.Add(_pitch);
             header.Controls.Add(resetTrim);
+            Label qualityLabel = new Label { Text = "QUALITY", Left = 430, Top = 61, AutoSize = true,
+                ForeColor = Color.FromArgb(166,194,205), Font = new Font("Consolas", 9f) };
+            _quality = new ComboBox { Left = 505, Top = 55, Width = 300,
+                DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Color.FromArgb(21,39,47),
+                ForeColor = Color.FromArgb(190,235,238), Font = new Font("Consolas", 10f) };
+            _quality.Items.AddRange(new object[] { "LOW / 270p / 5 FPS", "STANDARD / 360p / 10 FPS", "HD / 720p / 15 FPS" });
+            _quality.SelectedIndex = 2;
+            header.Controls.Add(qualityLabel);
+            header.Controls.Add(_quality);
             header.Controls.Add(_status);
             _geometry = new Label { Text = _geometryText, Left = 14, Top = 101,
                 AutoSize = true, Font = new Font("Consolas", 9f),
@@ -118,6 +132,7 @@ namespace KMC.MissionControl.Controls
             Controls.Add(header);
             _timer = new Timer { Interval = 40 };
             _timer.Tick += Tick;
+            _quality.SelectedIndexChanged += OnCameraChanged;
         }
 
         public void Activate()
@@ -228,14 +243,15 @@ namespace KMC.MissionControl.Controls
             if (_lastFrameUtc == DateTime.MinValue || (DateTime.UtcNow - _lastFrameUtc).TotalSeconds > 3)
             {
                 ResetRates();
-                _status.Text = "WAITING FOR CAMERA PART / CHECK HULLCAM VDS INSTALL";
+                _status.Text = _cameraCount == 0 ? "WAITING FOR CAMERA PART / CHECK HULLCAM VDS INSTALL" :
+                    "WAITING FOR " + ProfileWidth + "x" + ProfileHeight + " CAMERA FEED";
             }
             else
             {
                 UpdateRates();
                 string rate = _rateReady ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
                     " / RX {0:0.0} FPS / JPEG {1:0} kbps", _displayFps, _jpegKbps) : " / RX MEASURING";
-                _status.Text = "1280x720 / TARGET 15 FPS / Q50" + rate + " / FRAMES: " + _frames +
+                _status.Text = ProfileWidth + "x" + ProfileHeight + " / TARGET " + ProfileFps + " FPS / Q50" + rate + " / FRAMES: " + _frames +
                     " / SELECTED " + (_views.SelectedIndex + 1) + " / KSP ACK " +
                     (_confirmedIndex < 0 ? "---" : (_confirmedIndex + 1).ToString()) + " / " + _views.SelectedItem;
             }
@@ -345,6 +361,7 @@ namespace KMC.MissionControl.Controls
                 using (MemoryStream ms = new MemoryStream(jpeg))
                 using (Image decoded = Image.FromStream(ms))
                 {
+                    if (decoded.Width != ProfileWidth || decoded.Height != ProfileHeight) return;
                     Image old = _picture.Image;
                     _picture.Image = new Bitmap(decoded);
                     if (old != null) old.Dispose();
@@ -387,7 +404,7 @@ namespace KMC.MissionControl.Controls
             short pitch = (short)_pitch.Value;
             byte[] request = { Magic[0], Magic[1], Magic[2], Magic[3], selection,
                 (byte)(yaw & 255), (byte)((yaw >> 8) & 255),
-                (byte)(pitch & 255), (byte)((pitch >> 8) & 255) };
+                (byte)(pitch & 255), (byte)((pitch >> 8) & 255), (byte)Profile };
             try { _requests.Send(request, request.Length, _requestTarget); }
             catch (SocketException) { }
             catch (ObjectDisposedException) { }

@@ -9,19 +9,20 @@ using UnityEngine;
 
 namespace KMC.Plugin.Kcs
 {
-    // KCS 1.4d: 720p / 15 FPS native KSP multi-layer capture with bounded transport.
+    // KCS 1.5.1: selectable bounded native camera profiles.
     // A bounded, loopback-only request/fragment protocol. No Kerbcast dependency.
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class KcsFrameSender : MonoBehaviour
     {
         private const int RequestPort = 5060;
         private const int FramePort = 5061;
-        private const int Width = 1280;
-        private const int Height = 720;
+        private int Width { get { return _profile == 0 ? 480 : _profile == 1 ? 640 : 1280; } }
+        private int Height { get { return _profile == 0 ? 270 : _profile == 1 ? 360 : 720; } }
         private const int ChunkPayload = 1200;
         private const int MaxJpegBytes = 1024 * 1024;
         private const int MaxFragments = (MaxJpegBytes + ChunkPayload - 1) / ChunkPayload;
-        private const float CapturePeriod = 1f / 15f;
+        private int _profile = 2;
+        private float CapturePeriod { get { return 1f / (_profile == 0 ? 5f : _profile == 1 ? 10f : 15f); } }
         private const float RequestExpiry = 2.5f;
         private const float CatalogPeriod = 1f;
         private float _lastCatalog = -100f;
@@ -71,7 +72,7 @@ namespace KMC.Plugin.Kcs
                 _frameTarget = new IPEndPoint(IPAddress.Loopback, FramePort);
                 GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
                 _eventSubscribed = true;
-                Debug.Log("[KCS] 1.4d KSP multi-layer camera service ready");
+                Debug.Log("[KCS] 1.5.1 KSP multi-layer camera service ready");
             }
             catch (Exception ex)
             {
@@ -90,10 +91,11 @@ namespace KMC.Plugin.Kcs
                 {
                     IPEndPoint source = new IPEndPoint(IPAddress.Any, 0);
                     byte[] request = _requests.Receive(ref source);
-                    if (!IPAddress.Loopback.Equals(source.Address) || request.Length != 9 ||
+                    if (!IPAddress.Loopback.Equals(source.Address) || (request.Length != 9 && request.Length != 10) ||
                         request[0] != Magic[0] || request[1] != Magic[1] ||
                         request[2] != Magic[2] || request[3] != Magic[3] || (request[4] & 0x3F) >= MaxCameras)
                         continue;
+                    if (request.Length == 10 && request[9] > 2) continue;
                     _lastRequest = Time.realtimeSinceStartup;
                     _selectedView = request[4] & 0x3F;
                     _reverseView = (request[4] & 0x40) != 0;
@@ -103,6 +105,7 @@ namespace KMC.Plugin.Kcs
                     if (yaw < -180 || yaw > 180 || pitch < -90 || pitch > 90) continue;
                     _yawTrim = yaw;
                     _pitchTrim = pitch;
+                    _profile = request.Length == 10 ? request[9] : 2;
                 }
             }
             catch (SocketException) { return; }
@@ -378,7 +381,9 @@ namespace KMC.Plugin.Kcs
 
         private bool EnsureCamera()
         {
-            if (_camera != null && _target != null && _readback != null) return true;
+            if (_camera != null && _target != null && _readback != null &&
+                _target.width == Width && _target.height == Height &&
+                _readback.width == Width && _readback.height == Height) return true;
             // Camera 00 is KSP's near-local part layer; do not quietly fall
             // back to a random Unity camera and label it as a correct Hullcam feed.
             Camera sourceNear = FindKspCamera("Camera 00");
