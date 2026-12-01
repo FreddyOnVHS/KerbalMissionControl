@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace KMC.MissionControl.Controls
 {
-    // KCS 1.4a: higher-quality KSP-layered capture with per-camera trim, timing diagnostics, and bounded transport.
+    // KCS 1.4b: 5 FPS camera capture with measured display throughput.
     // Network polling and image updates are serialized on the WinForms UI thread.
     public sealed class KcsCameraHost : Panel
     {
@@ -37,6 +37,13 @@ namespace KMC.MissionControl.Controls
         private DateTime _lastFrameUtc = DateTime.MinValue;
         private DateTime _assemblyStartedUtc = DateTime.MinValue;
         private long _frames;
+        // Monotonic two-second sampling windows; count successfully displayed JPEGs only.
+        private readonly System.Diagnostics.Stopwatch _rateClock = new System.Diagnostics.Stopwatch();
+        private int _rateFrames;
+        private long _rateBytes;
+        private double _displayFps;
+        private double _jpegKbps;
+        private bool _rateReady;
         private bool _active;
         private uint _assemblyId;
         private byte[][] _pieces;
@@ -50,7 +57,7 @@ namespace KMC.MissionControl.Controls
             BackColor = Color.FromArgb(6, 18, 24);
             Visible = false;
             Panel header = new Panel { Dock = DockStyle.Top, Height = 127, BackColor = Color.FromArgb(11, 30, 36) };
-            Label title = new Label { Text = "KCS 1.4a / KSP LAYERED CAMERA",
+            Label title = new Label { Text = "KCS 1.4b / KSP LAYERED CAMERA",
                 ForeColor = Color.FromArgb(179, 224, 237), Font = new Font("Consolas", 14f, FontStyle.Bold),
                 Left = 12, Top = 7, AutoSize = true };
             _status = new Label { Text = "WAITING FOR KSP / KCS CAMERA SERVICE",
@@ -121,7 +128,9 @@ namespace KMC.MissionControl.Controls
                 try
                 {
                     _receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 5061));
+                    _receiver.Client.ReceiveBufferSize = 1024 * 1024;
                     _requests = new UdpClient();
+                    ResetRates();
                 }
                 catch (Exception ex)
                 {
@@ -145,6 +154,7 @@ namespace KMC.MissionControl.Controls
             _picture.Image = null;
             if (old != null) old.Dispose();
             _lastFrameUtc = DateTime.MinValue;
+            ResetRates();
             _cameraCount = 0;
             _catalog = new string[0];
             _confirmedIndex = -1;
@@ -215,11 +225,19 @@ namespace KMC.MissionControl.Controls
                 return;
             }
             if (_lastFrameUtc == DateTime.MinValue || (DateTime.UtcNow - _lastFrameUtc).TotalSeconds > 3)
+            {
+                ResetRates();
                 _status.Text = "WAITING FOR CAMERA PART / CHECK HULLCAM VDS INSTALL";
+            }
             else
-                _status.Text = "MOUNTED CAMERA / 640x360 / TARGET 2 FPS / JPEG Q50 / FRAMES: " + _frames +
+            {
+                UpdateRates();
+                string rate = _rateReady ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    " / RX {0:0.0} FPS / JPEG {1:0} kbps", _displayFps, _jpegKbps) : " / RX MEASURING";
+                _status.Text = "640x360 / TARGET 5 FPS / Q50" + rate + " / FRAMES: " + _frames +
                     " / SELECTED " + (_views.SelectedIndex + 1) + " / KSP ACK " +
                     (_confirmedIndex < 0 ? "---" : (_confirmedIndex + 1).ToString()) + " / " + _views.SelectedItem;
+            }
         }
 
         private void ReadCatalog(byte[] packet)
@@ -254,6 +272,8 @@ namespace KMC.MissionControl.Controls
             RestoreTrim();
             RestoreReverse();
             ResetAssembly();
+            ResetRates();
+            _lastFrameUtc = DateTime.MinValue;
             _confirmedIndex = -1;
             _geometry.Text = "WAITING FOR KSP CAMERA GEOMETRY";
             SendRequest();
@@ -300,6 +320,8 @@ namespace KMC.MissionControl.Controls
             _confirmedIndex = -1;
             _geometry.Text = "WAITING FOR KSP CAMERA GEOMETRY";
             ResetAssembly();
+            ResetRates();
+            _lastFrameUtc = DateTime.MinValue;
             Image old = _picture.Image; _picture.Image = null;
             if (old != null) old.Dispose();
             SendRequest();
@@ -328,8 +350,31 @@ namespace KMC.MissionControl.Controls
                 }
                 _lastFrameUtc = DateTime.UtcNow;
                 _frames++;
+                if (!_rateClock.IsRunning) _rateClock.Start();
+                _rateFrames++;
+                _rateBytes += total;
             }
             catch (ArgumentException) { /* Skip malformed/incomplete image. */ }
+        }
+        private void ResetRates()
+        {
+            _rateClock.Reset();
+            _rateFrames = 0;
+            _rateBytes = 0;
+            _displayFps = 0;
+            _jpegKbps = 0;
+            _rateReady = false;
+        }
+        private void UpdateRates()
+        {
+            double seconds = _rateClock.Elapsed.TotalSeconds;
+            if (seconds < 2.0) return;
+            _displayFps = _rateFrames / seconds;
+            _jpegKbps = _rateBytes * 8.0 / (1000.0 * seconds);
+            _rateReady = true;
+            _rateFrames = 0;
+            _rateBytes = 0;
+            _rateClock.Restart();
         }
         private void SendRequest()
         {
