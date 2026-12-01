@@ -44,6 +44,11 @@ namespace KMC.MissionControl.Controls
     // Pure annunciator rules, separate from WinForms painting.
     public static class EciIndicatorRules
     {
+        public static bool IsFresh(DateTime stamp, DateTime now, double seconds)
+        {
+            double age = (now - stamp).TotalSeconds;
+            return stamp != DateTime.MinValue && age >= 0 && age < seconds;
+        }
         public static bool IsLowResource(double amount, double capacity)
         {
             return !double.IsNaN(amount) && !double.IsInfinity(amount) && amount >= 0 &&
@@ -368,6 +373,9 @@ namespace KMC.MissionControl.Controls
         private DateTime _sessionStartUtc = DateTime.MinValue;
         private bool _hadLiveTelemetry;
         public event Action AlarmStateChanged;
+        // Independent of display visibility and rendering suspension.
+        public Action PollTelemetry { get; set; }
+        public bool LinkOnline { get { return IsLampActive("comm.link_ok"); } }
         public IntegratedCautionWarningSnapshot IntegratedSnapshot { get; private set; }
         public bool WarningLatched { get { return _warnings.Latched; } }
         public bool CautionLatched { get { return _cautions.Latched; } }
@@ -378,6 +386,7 @@ namespace KMC.MissionControl.Controls
         private bool _alarmFlashOn = true;
 
         private readonly EciSeparationTracker _separations = new EciSeparationTracker();
+        private string _lastSeparationEpoch;
 
         private DateTime _stageSeparationUntilUtc =
             DateTime.MinValue;
@@ -657,8 +666,7 @@ namespace KMC.MissionControl.Controls
 
         private static bool Fresh(DateTime stamp, double seconds)
         {
-            double age = (DateTime.UtcNow - stamp).TotalSeconds;
-            return stamp != DateTime.MinValue && age >= 0 && age < seconds;
+            return EciIndicatorRules.IsFresh(stamp, DateTime.UtcNow, seconds);
         }
         private static bool SameVessel(string a, string b)
         {
@@ -676,6 +684,7 @@ namespace KMC.MissionControl.Controls
         private void ResetEvents()
         {
             _separations.Reset();
+            _lastSeparationEpoch = null;
             _stageSeparationUntilUtc = DateTime.MinValue;
             _srbSeparationUntilUtc = DateTime.MinValue;
         }
@@ -1609,6 +1618,7 @@ namespace KMC.MissionControl.Controls
 
         private void OnLinkStateTimerTick(object sender, EventArgs e)
         {
+            if (PollTelemetry != null) PollTelemetry();
             _alarmFlashOn = !_alarmFlashOn;
             EvaluateLiveIndicators();
             Invalidate();
@@ -1665,8 +1675,11 @@ namespace KMC.MissionControl.Controls
         private void UpdateTimedMissionEvents()
         {
             var sample = ReadEciEvidence();
-            if (sample == null) { ResetEvents(); return; }
-            if (_separations.Epoch != null && _separations.Epoch != sample.EciEpoch) ResetEvents();
+            // A brief auxiliary-channel outage must not truncate an already
+            // confirmed five-second event. Rebaseline counters on recovery.
+            if (sample == null) { _separations.Reset(); return; }
+            if (_lastSeparationEpoch != null && _lastSeparationEpoch != sample.EciEpoch) ResetEvents();
+            _lastSeparationEpoch = sample.EciEpoch;
             bool stageEvent, srbEvent;
             _separations.Update(sample.EciEpoch, sample.EciStageSeparations, sample.EciSrbSeparations, out stageEvent, out srbEvent);
             if (stageEvent) _stageSeparationUntilUtc = DateTime.UtcNow.AddSeconds(TimedEventSeconds);

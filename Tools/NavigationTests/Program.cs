@@ -98,8 +98,70 @@ internal static class Program
         Run("ECI separation counters baseline, advance and reset", EciSeparationCounters);
         Run("ECI systems packet legacy and extension compatibility", EciSystemsPacketCompatibility);
         Run("ECI equipment fault distinct from flameout", EciEquipmentFault);
+        Run("ECI independent annunciator cursor preserves display accounting", EciIndependentCursor);
+        Run("ECI packet receive time is paired with consumed packet", EciPairedReceiveTime);
+        Run("ECI freshness rejects future and expired telemetry", EciFreshness);
+        Run("ECI simultaneous caution and warning retain independent latches", EciMixedSeverity);
+        Run("ECI recovered fault recurrence re-arms after ACK", EciRecurringFault);
         Console.WriteLine("{0} passed, {1} failed", passed, failed);
         Environment.ExitCode = failed == 0 ? 0 : 1;
+    }
+
+    private static void EciIndependentCursor()
+    {
+        var buffer = new LatestTelemetryBuffer();
+        long eci = 0, display = 0;
+        TelemetryPacket packet; DateTime stamp;
+        var a = new TelemetryPacket { VesselName = "A" };
+        var b = new TelemetryPacket { VesselName = "B" };
+        Check(!buffer.TryReadForAnnunciators(ref eci, out packet, out stamp), "empty buffer");
+        buffer.Publish(a);
+        Check(buffer.TryReadForAnnunciators(ref eci, out packet, out stamp) && object.ReferenceEquals(a, packet), "ECI did not receive A");
+        Check(!buffer.TryReadForAnnunciators(ref eci, out packet, out stamp), "duplicate ECI read");
+        buffer.Publish(b);
+        Check(buffer.SupersededPacketCount == 1, "ECI consumed display accounting");
+        Check(buffer.TryReadLatest(ref display, out packet) && object.ReferenceEquals(b, packet), "display did not receive B");
+        Check(buffer.TryReadForAnnunciators(ref eci, out packet, out stamp) && object.ReferenceEquals(b, packet), "display consumed ECI cursor");
+    }
+    private static void EciPairedReceiveTime()
+    {
+        var buffer = new LatestTelemetryBuffer(); long sequence = 0;
+        var a = new TelemetryPacket { VesselName = "A" }; buffer.Publish(a);
+        DateTime expected = buffer.LastReceivedUtc, stamp; TelemetryPacket packet;
+        Check(buffer.TryReadForAnnunciators(ref sequence, out packet, out stamp), "packet missing");
+        Check(object.ReferenceEquals(packet, a) && stamp == expected && stamp != DateTime.MinValue, "wrong receive timestamp");
+        buffer.Publish(new TelemetryPacket { VesselName = "B" });
+        Check(object.ReferenceEquals(packet, a) && stamp == expected, "consumed pair changed");
+    }
+    private static void EciFreshness()
+    {
+        DateTime now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.IsFresh(now, now, 2), "current packet rejected");
+        Check(KMC.MissionControl.Controls.EciIndicatorRules.IsFresh(now.AddMilliseconds(-1999), now, 2), "fresh packet rejected");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsFresh(now.AddSeconds(-2), now, 2), "expired packet accepted");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsFresh(now.AddMilliseconds(1), now, 2), "future packet accepted");
+        Check(!KMC.MissionControl.Controls.EciIndicatorRules.IsFresh(DateTime.MinValue, now, 2), "missing timestamp accepted");
+    }
+    private static void EciMixedSeverity()
+    {
+        var caution = new KMC.MissionControl.Controls.EciAlarmState();
+        var warning = new KMC.MissionControl.Controls.EciAlarmState();
+        warning.Update(new[] { "W" }); caution.Update(new[] { "C" });
+        warning.Acknowledge(); caution.Acknowledge();
+        caution.Update(new[] { "C", "C2" });
+        Check(warning.Latched && !warning.Unacknowledged && caution.Unacknowledged, "caution changed warning ACK");
+        warning.Update(new string[0]);
+        Check(!warning.Latched && caution.Latched, "warning recovery cleared caution");
+        caution.Update(new string[0]);
+        Check(caution.Latched && caution.Unacknowledged, "caution history lost");
+        caution.Acknowledge(); Check(!caution.Latched, "caution ACK failed");
+    }
+    private static void EciRecurringFault()
+    {
+        var alarm = new KMC.MissionControl.Controls.EciAlarmState();
+        alarm.Update(new[] { "A" }); alarm.Acknowledge();
+        alarm.Update(new string[0]);
+        Check(alarm.Update(new[] { "A" }) && alarm.Unacknowledged, "recurrent fault did not re-arm");
     }
 
     private static void EciFlightSituation()

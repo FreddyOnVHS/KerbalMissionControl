@@ -93,6 +93,26 @@ namespace KMC.MissionControl.Telemetry
             }
         }
 
+        // A separate consumer cursor: observing alarms does not mark a packet displayed.
+        // Capture the packet and its receive time under the same lock.
+        public bool TryReadForAnnunciators(ref long lastConsumedSequence,
+            out TelemetryPacket packet, out DateTime receivedUtc)
+        {
+            lock (_syncRoot)
+            {
+                if (_latestPacket == null || _latestSequence <= lastConsumedSequence)
+                {
+                    packet = null;
+                    receivedUtc = DateTime.MinValue;
+                    return false;
+                }
+                packet = _latestPacket;
+                receivedUtc = _lastReceivedUtc;
+                lastConsumedSequence = _latestSequence;
+                return true;
+            }
+        }
+
         public long ReceivedPacketCount
         {
             get

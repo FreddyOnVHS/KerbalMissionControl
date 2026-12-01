@@ -76,9 +76,6 @@
     <Compile Include="Controls\IntegratedFailureAwarenessStrip.cs">
       <SubType>Component</SubType>
     </Compile>
-    <Compile Include="Controls\IntegratedMasterWarningBridge.cs">
-      <SubType>Component</SubType>
-    </Compile>
     <Compile Include="Controls\NavigationBar.cs">
       <SubType>Component</SubType>
     </Compile>

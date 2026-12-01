@@ -84,6 +84,7 @@ namespace KMC.MissionControl
         private InstructorConsoleForm _instructorConsole;
 
         private long _lastDisplayedPacketSequence;
+        private long _lastAnnunciatorPacketSequence;
         private long _displayedPacketCount;
         private DateTime _lastPerformanceReportUtc;
         private bool _isMovingOrResizing;
@@ -210,6 +211,8 @@ namespace KMC.MissionControl
             UpdateResponsiveLayout();
 
             _telemetryBuffer = new LatestTelemetryBuffer();
+            _missionSummary.PollTelemetry = RefreshAnnunciatorTelemetry;
+            _missionSummary.AlarmStateChanged += UpdateConnectionIndicator;
 
             _receiver = new MissionControlReceiver();
             _missionSummary.SystemsTelemetryProvider = _receiver.GetLatestSystemsTelemetry;
@@ -2018,6 +2021,7 @@ _orbitMapReceiver.SnapshotReceived +=
 
         private bool RefreshLatestTelemetry()
         {
+            RefreshAnnunciatorTelemetry();
             TelemetryPacket packet;
 
             if (!_telemetryBuffer.TryReadLatest(
@@ -2035,17 +2039,18 @@ _orbitMapReceiver.SnapshotReceived +=
                 _missionDisplay.UpdateTelemetry(telemetry);
             }
 
-            if (_missionSummary.Visible &&
-                _missionSummary.Height > 0)
-            {
-                _missionSummary.UpdateTelemetry(telemetry, _telemetryBuffer.LastReceivedUtc);
-
-
-            }
-
             _displayedPacketCount++;
 
             return true;
+        }
+
+        private void RefreshAnnunciatorTelemetry()
+        {
+            TelemetryPacket packet;
+            DateTime receivedUtc;
+            if (_telemetryBuffer.TryReadForAnnunciators(ref _lastAnnunciatorPacketSequence,
+                    out packet, out receivedUtc))
+                _missionSummary.UpdateTelemetry(CreateMissionTelemetry(packet), receivedUtc);
         }
 
         private void OnDisplayRefreshSliderValueChanged(
@@ -2314,13 +2319,7 @@ _orbitMapReceiver.SnapshotReceived +=
 
         private void UpdatePerformanceOverlay()
         {
-            DateTime lastReceivedUtc =
-                _telemetryBuffer.LastReceivedUtc;
-
-            bool online =
-                lastReceivedUtc != default(DateTime) &&
-                DateTime.UtcNow - lastReceivedUtc <
-                TimeSpan.FromSeconds(2.0);
+            bool online = _missionSummary.LinkOnline;
 
             PropulsionAnalysisCacheSnapshot propulsionCache =
                 PropulsionAnalysisCache.GetSnapshot();
@@ -2362,17 +2361,14 @@ _orbitMapReceiver.SnapshotReceived +=
             _performanceOverlay.UpdateSnapshot(snapshot);
         }
 
-        private void OnConnectionTimerTick(
-            object sender,
-            EventArgs e)
+        private void OnConnectionTimerTick(object sender, EventArgs e)
         {
-            DateTime lastReceivedUtc =
-                _telemetryBuffer.LastReceivedUtc;
+            UpdateConnectionIndicator();
+        }
 
-            bool online =
-                lastReceivedUtc != default(DateTime) &&
-                DateTime.UtcNow - lastReceivedUtc <
-                TimeSpan.FromSeconds(2.0);
+        private void UpdateConnectionIndicator()
+        {
+            bool online = _missionSummary.LinkOnline;
 
             _connectionLabel.Text =
                 online
@@ -2465,6 +2461,8 @@ _orbitMapReceiver.SnapshotReceived +=
             _electricalControlReceiver.Dispose();
             _failureEffectAckReceiver.Dispose();
             _missionSummary.AlarmStateChanged -= _failureAwarenessStrip.RefreshFromSummary;
+            _missionSummary.AlarmStateChanged -= UpdateConnectionIndicator;
+            _missionSummary.PollTelemetry = null;
             ElectricalControlCommandStore.Clear();
             _receiver.Dispose();
         }
