@@ -78,7 +78,8 @@ namespace KMC.MissionControl
         private readonly NavigationBar _navigationBar;
         private readonly MissionSummary _missionSummary;
         private readonly IntegratedFailureAwarenessStrip _failureAwarenessStrip;
-        private readonly IntegratedMasterWarningBridge _integratedMasterWarningBridge;
+
+
         private readonly PerformanceOverlay _performanceOverlay;
         private InstructorConsoleForm _instructorConsole;
 
@@ -178,9 +179,8 @@ namespace KMC.MissionControl
 
             _missionSummary.UpdateTelemetry(initialTelemetry);
 
-            _integratedMasterWarningBridge =
-                new IntegratedMasterWarningBridge(
-                    _missionSummary);
+
+
 
             _failureAwarenessStrip =
                 new IntegratedFailureAwarenessStrip
@@ -189,6 +189,9 @@ namespace KMC.MissionControl
                     Margin = Padding.Empty,
                     MinimumSize = new Size(320, 42)
                 };
+
+            _failureAwarenessStrip.AlarmSource = _missionSummary;
+            _missionSummary.AlarmStateChanged += _failureAwarenessStrip.RefreshFromSummary;
 
             _performanceOverlay =
                 new PerformanceOverlay
@@ -2035,15 +2038,9 @@ _orbitMapReceiver.SnapshotReceived +=
             if (_missionSummary.Visible &&
                 _missionSummary.Height > 0)
             {
-                _missionSummary.UpdateTelemetry(telemetry);
+                _missionSummary.UpdateTelemetry(telemetry, _telemetryBuffer.LastReceivedUtc);
 
-                /*
-                 * Build 14.10.5: MissionSummary's legacy warning evaluator runs
-                 * inside UpdateTelemetry and does not know about integrated
-                 * Build 14 warning truth. Reapply the integrated master state
-                 * synchronously before WinForms can repaint.
-                 */
-                _integratedMasterWarningBridge.RefreshAfterTelemetry();
+
             }
 
             _displayedPacketCount++;
@@ -2467,7 +2464,7 @@ _orbitMapReceiver.SnapshotReceived +=
             _maneuverQueueTransport.Dispose();
             _electricalControlReceiver.Dispose();
             _failureEffectAckReceiver.Dispose();
-            _integratedMasterWarningBridge.Dispose();
+            _missionSummary.AlarmStateChanged -= _failureAwarenessStrip.RefreshFromSummary;
             ElectricalControlCommandStore.Clear();
             _receiver.Dispose();
         }

@@ -21,7 +21,7 @@ namespace KMC.MissionControl.Controls
         private readonly Font _titleFont;
         private readonly Font _statusFont;
         private readonly Font _smallFont;
-        private readonly HashSet<string> _previousAlertIds;
+        public MissionSummary AlarmSource { get; set; }
 
         private IntegratedCautionWarningSnapshot _snapshot;
         private IntegratedAlertSeverity _latchedSeverity;
@@ -66,9 +66,8 @@ namespace KMC.MissionControl.Controls
                     7.5f,
                     FontStyle.Bold);
 
-            _previousAlertIds =
-                new HashSet<string>(
-                    StringComparer.Ordinal);
+
+
 
             _snapshot =
                 new IntegratedCautionWarningSnapshot();
@@ -141,190 +140,25 @@ namespace KMC.MissionControl.Controls
             }
         }
 
-        private void OnRefreshTimerTick(
-            object sender,
-            EventArgs e)
+        private void OnRefreshTimerTick(object sender, EventArgs e)
         {
-            _flashOn =
-                !_flashOn;
-
-            AnalysisPipelineResult result;
-            SpacecraftSystemsModel systems = null;
-
-            if (EngineeringSnapshotStore.TryGetLatest(
-                    out result) &&
-                result != null &&
-                result.Snapshot != null)
-            {
-                systems =
-                    result.Snapshot.SpacecraftSystems;
-            }
-
-            IntegratedCautionWarningSnapshot next =
-                IntegratedCautionWarningAnalyzer.Build(
-                    systems);
-
-            bool newAlarm =
-                HasNewAlarm(
-                    next);
-
-            IntegratedAlertSeverity current =
-                next != null
-                    ? next.HighestSeverity
-                    : IntegratedAlertSeverity.Advisory;
-
-            if (current >=
-                IntegratedAlertSeverity.Caution)
-            {
-                if (_latchedSeverity <
-                    IntegratedAlertSeverity.Caution)
-                {
-                    _latchedSeverity =
-                        current;
-
-                    _acknowledged =
-                        false;
-                }
-                else if (current >
-                         _latchedSeverity)
-                {
-                    _latchedSeverity =
-                        current;
-
-                    _acknowledged =
-                        false;
-                }
-                else if (_acknowledged &&
-                         current <
-                         _latchedSeverity)
-                {
-                    /*
-                     * A previously acknowledged higher-severity condition has
-                     * recovered while a lower-severity condition remains.
-                     * Follow current truth without creating a false new alarm.
-                     */
-                    _latchedSeverity =
-                        current;
-                }
-
-                if (newAlarm)
-                {
-                    _latchedSeverity =
-                        MaxSeverity(
-                            _latchedSeverity,
-                            current);
-
-                    _acknowledged =
-                        false;
-
-                    _flashOn =
-                        true;
-                }
-            }
-            else
-            {
-                /*
-                 * No current caution/warning remains. Clear the local latch so
-                 * RESET NOMINAL or an actual recovery returns the strip to
-                 * current Engine truth without requiring an unrelated ACK.
-                 */
-                _latchedSeverity =
-                    IntegratedAlertSeverity.Normal;
-
-                _acknowledged =
-                    false;
-            }
-
-            _snapshot =
-                next ??
-                new IntegratedCautionWarningSnapshot();
-
-            CaptureAlertIds(
-                _snapshot);
-
+            RefreshFromSummary();
+        }
+        public void RefreshFromSummary()
+        {
+            if (AlarmSource == null || IsDisposed) return;
+            _snapshot = AlarmSource.IntegratedSnapshot;
+            _latchedSeverity = AlarmSource.WarningLatched ? IntegratedAlertSeverity.Warning :
+                AlarmSource.CautionLatched ? IntegratedAlertSeverity.Caution : IntegratedAlertSeverity.Normal;
+            _acknowledged = _latchedSeverity >= IntegratedAlertSeverity.Caution &&
+                !AlarmSource.WarningUnacknowledged && !AlarmSource.CautionUnacknowledged;
+            _flashOn = AlarmSource.AlarmFlashOn;
             Invalidate();
         }
-
-        private bool HasNewAlarm(
-            IntegratedCautionWarningSnapshot snapshot)
-        {
-            if (snapshot == null)
-            {
-                return false;
-            }
-
-            for (int index = 0;
-                 index < snapshot.Alerts.Count;
-                 index++)
-            {
-                IntegratedAlertItem item =
-                    snapshot.Alerts[index];
-
-                if (item == null ||
-                    item.Severity <
-                        IntegratedAlertSeverity.Caution)
-                {
-                    continue;
-                }
-
-                if (!_previousAlertIds.Contains(
-                        item.AlertId))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void CaptureAlertIds(
-            IntegratedCautionWarningSnapshot snapshot)
-        {
-            _previousAlertIds.Clear();
-
-            if (snapshot == null)
-            {
-                return;
-            }
-
-            for (int index = 0;
-                 index < snapshot.Alerts.Count;
-                 index++)
-            {
-                IntegratedAlertItem item =
-                    snapshot.Alerts[index];
-
-                if (item != null &&
-                    !string.IsNullOrWhiteSpace(
-                        item.AlertId))
-                {
-                    _previousAlertIds.Add(
-                        item.AlertId);
-                }
-            }
-        }
-
         private void Acknowledge()
         {
-            if (_latchedSeverity >=
-                IntegratedAlertSeverity.Caution)
-            {
-                _acknowledged =
-                    true;
-
-                if (_snapshot == null ||
-                    _snapshot.HighestSeverity <
-                        IntegratedAlertSeverity.Caution)
-                {
-                    _latchedSeverity =
-                        IntegratedAlertSeverity.Normal;
-
-                    _acknowledged =
-                        false;
-                }
-            }
-
-            Invalidate();
+            if (AlarmSource != null) AlarmSource.AcknowledgeMasterAlarms();
+            RefreshFromSummary();
         }
 
         protected override void OnPaint(
@@ -501,6 +335,10 @@ namespace KMC.MissionControl.Controls
                 _snapshot != null
                     ? _snapshot.Summary
                     : "ADVISORY / SYSTEMS SNAPSHOT UNAVAILABLE";
+
+            if (_latchedSeverity >= IntegratedAlertSeverity.Caution &&
+                (_snapshot == null || _snapshot.HighestSeverity < IntegratedAlertSeverity.Caution))
+                message = "FLIGHT EVENT / ALARM HISTORY - SEE LOWER PANEL";
 
             TextRenderer.DrawText(
                 g,

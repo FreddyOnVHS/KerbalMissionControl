@@ -89,8 +89,44 @@ internal static class Program
         Run("SCHEM presentation prioritizes hull and engine bell", VesselSchematicPresentationPolishRegression);
         Run("SCHEM engine bell is compact and attached", VesselSchematicEngineBellScaleRegression);
         Run("SCHEM primary hull dominates visual hierarchy", VesselSchematicHullHierarchyRegression);
+        Run("ECI new alarm and ACK retains active fault", EciAlarmAck);
+        Run("ECI additional fault re-arms; recovery does not", EciAlarmAdditional);
+        Run("ECI recovered unacknowledged fault remains until ACK", EciAlarmHistory);
+        Run("ECI vessel reset clears alarm history", EciAlarmReset);
         Console.WriteLine("{0} passed, {1} failed", passed, failed);
         Environment.ExitCode = failed == 0 ? 0 : 1;
+    }
+
+    private static void EciAlarmAck()
+    {
+        var alarm = new KMC.MissionControl.Controls.EciAlarmState();
+        Check(alarm.Update(new[] { "A" }) && alarm.Unacknowledged, "new alarm");
+        alarm.Acknowledge();
+        Check(alarm.Latched && !alarm.Unacknowledged, "active acknowledged alarm");
+        Check(!alarm.Update(new[] { "A" }), "same fault rearmed");
+        alarm.Update(new string[0]);
+        Check(!alarm.Latched, "recovered acknowledged alarm");
+    }
+    private static void EciAlarmAdditional()
+    {
+        var alarm = new KMC.MissionControl.Controls.EciAlarmState();
+        alarm.Update(new[] { "A" }); alarm.Acknowledge();
+        Check(alarm.Update(new[] { "A", "B" }) && alarm.Unacknowledged, "additional fault");
+        alarm.Acknowledge();
+        Check(!alarm.Update(new[] { "B" }) && !alarm.Unacknowledged, "recovery rearmed");
+    }
+    private static void EciAlarmHistory()
+    {
+        var alarm = new KMC.MissionControl.Controls.EciAlarmState();
+        alarm.Update(new[] { "A" }); alarm.Update(new string[0]);
+        Check(alarm.Latched && alarm.Unacknowledged, "lost history");
+        alarm.Acknowledge(); Check(!alarm.Latched, "history not cleared");
+    }
+    private static void EciAlarmReset()
+    {
+        var alarm = new KMC.MissionControl.Controls.EciAlarmState();
+        alarm.Update(new[] { "A" }); alarm.Reset();
+        Check(!alarm.Latched && !alarm.Unacknowledged, "reset failed");
     }
 
     private static void MoonTransferFoundationRegression()

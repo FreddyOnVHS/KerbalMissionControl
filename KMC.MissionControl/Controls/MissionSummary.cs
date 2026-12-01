@@ -1,4 +1,9 @@
 ﻿using KMC.MissionControl.Models;
+using System.Collections.Generic;
+using KMC.Engine.Analysis;
+using KMC.Engine.SpacecraftSystems;
+using KMC.MissionControl.Engineering;
+using KMC.Shared;
 using KMC.MissionControl.Transport;
 using KMC.MissionControl.Telemetry;
 using System;
@@ -16,6 +21,26 @@ namespace KMC.MissionControl.Controls
     /// Build 2.0.1 provides the panel foundation and lamp test only.
     /// Live event evaluation will be connected in later milestones.
     /// </summary>
+    public sealed class EciAlarmState
+    {
+        private readonly HashSet<string> _active = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _pending = new HashSet<string>(StringComparer.Ordinal);
+        public bool Latched { get { return _active.Count != 0 || _pending.Count != 0; } }
+        public bool Unacknowledged { get { return _pending.Count != 0; } }
+        public bool Update(IEnumerable<string> ids)
+        {
+            var next = new HashSet<string>(ids, StringComparer.Ordinal);
+            bool newAlarm = false;
+            foreach (string id in next)
+                if (!_active.Contains(id)) { _pending.Add(id); newAlarm = true; }
+            _active.Clear();
+            _active.UnionWith(next);
+            return newAlarm;
+        }
+        public void Acknowledge() { _pending.Clear(); }
+        public void Reset() { _active.Clear(); _pending.Clear(); }
+    }
+
     public sealed class MissionSummary : Control
     {
         private const int NormalAnnunciatorHeight = 180;
@@ -72,6 +97,14 @@ namespace KMC.MissionControl.Controls
                                 2.0) &&
                             _sasEnabled;
                     }
+                }
+            }
+
+            public bool IsEnabledSince(DateTime since)
+            {
+                lock (_syncRoot)
+                {
+                    return _lastReceivedUtc >= since && Fresh(_lastReceivedUtc, 2.0) && _sasEnabled;
                 }
             }
 
@@ -218,7 +251,7 @@ namespace KMC.MissionControl.Controls
                 ? null : SystemsTelemetryProvider();
             if (sample == null) return new SystemsStateSnapshot();
             double age = (DateTime.UtcNow - sample.ReceivedUtc).TotalSeconds;
-            if (age < 0.0 || age >= 2.0) return new SystemsStateSnapshot();
+            if (age < 0.0 || age >= 2.0 || sample.ReceivedUtc < _sessionStartUtc) return new SystemsStateSnapshot();
             return new SystemsStateSnapshot
             {
                 Online = true,
@@ -279,8 +312,21 @@ namespace KMC.MissionControl.Controls
         private bool _masterWarningLatched;
         private bool _masterCautionAcknowledged;
         private bool _masterWarningAcknowledged;
-        private bool _previousCautionCondition;
-        private bool _previousWarningCondition;
+        private readonly EciAlarmState _cautions = new EciAlarmState();
+        private readonly EciAlarmState _warnings = new EciAlarmState();
+        private string _vesselId = string.Empty;
+        private string _vesselName = string.Empty;
+        private double _lastMet = double.NaN;
+        private DateTime _sessionStartUtc = DateTime.MinValue;
+        private bool _hadLiveTelemetry;
+        public event Action AlarmStateChanged;
+        public IntegratedCautionWarningSnapshot IntegratedSnapshot { get; private set; }
+        public bool WarningLatched { get { return _warnings.Latched; } }
+        public bool CautionLatched { get { return _cautions.Latched; } }
+        public bool WarningUnacknowledged { get { return _warnings.Unacknowledged; } }
+        public bool CautionUnacknowledged { get { return _cautions.Unacknowledged; } }
+        public bool AlarmFlashOn { get { return _alarmFlashOn; } }
+
         private bool _alarmFlashOn = true;
 
         private bool _stageTrackingInitialized;
@@ -533,21 +579,65 @@ namespace KMC.MissionControl.Controls
             }
         }
 
-        public void UpdateTelemetry(
-            MissionTelemetry telemetry)
+        public void UpdateTelemetry(MissionTelemetry telemetry)
         {
-            _telemetry =
-                telemetry ??
-                new MissionTelemetry();
+            UpdateTelemetry(telemetry, DateTime.UtcNow);
+        }
 
-            _lastTelemetryUtc =
-                DateTime.UtcNow;
-
+        public void UpdateTelemetry(MissionTelemetry telemetry, DateTime receivedUtc)
+        {
+            if (telemetry == null || string.IsNullOrWhiteSpace(telemetry.VesselName)) return;
+            if (!Fresh(receivedUtc, 2.0)) return;
+            string id = ResolveVesselId(telemetry.VesselName);
+            bool changed = _hadLiveTelemetry &&
+                ((!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(_vesselId) && !SameVessel(id, _vesselId)) ||
+                 ((string.IsNullOrEmpty(id) || string.IsNullOrEmpty(_vesselId)) && !string.Equals(_vesselName, telemetry.VesselName, StringComparison.Ordinal)) ||
+                 (!double.IsNaN(_lastMet) && telemetry.MissionTime < _lastMet - 0.5));
+            bool gap = !IsLinkOnline();
+            if (!_hadLiveTelemetry || changed || gap)
+            {
+                ResetEvents();
+                _sessionStartUtc = receivedUtc;
+                if (changed) { _warnings.Reset(); _cautions.Reset(); _vesselId = string.Empty; }
+            }
+            if (!string.IsNullOrEmpty(id)) _vesselId = id;
+            else if (changed) _vesselId = string.Empty;
+            _vesselName = telemetry.VesselName;
+            _lastMet = telemetry.MissionTime;
+            _hadLiveTelemetry = true;
+            _telemetry = telemetry;
+            _lastTelemetryUtc = receivedUtc;
             UpdateTimedMissionEvents();
             EvaluateLiveIndicators();
-
             Invalidate();
         }
+
+        private static bool Fresh(DateTime stamp, double seconds)
+        {
+            double age = (DateTime.UtcNow - stamp).TotalSeconds;
+            return stamp != DateTime.MinValue && age >= 0 && age < seconds;
+        }
+        private static bool SameVessel(string a, string b)
+        {
+            Guid ga, gb;
+            if (Guid.TryParse(a, out ga) && Guid.TryParse(b, out gb)) return ga == gb;
+            return !string.IsNullOrWhiteSpace(a) && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+        private static string ResolveVesselId(string name)
+        {
+            OrbitMapPacket orbit; DateTime received;
+            return OrbitMapSnapshotStore.TryGetLatest(out orbit, out received) && orbit != null &&
+                Fresh(received, 4.0) && string.Equals(name, orbit.VesselName, StringComparison.Ordinal)
+                ? orbit.VesselId : string.Empty;
+        }
+        private void ResetEvents()
+        {
+            _stageTrackingInitialized = false;
+            _srbTrackingInitialized = false;
+            _stageSeparationUntilUtc = DateTime.MinValue;
+            _srbSeparationUntilUtc = DateTime.MinValue;
+        }
+
 
         protected override void Dispose(
             bool disposing)
@@ -1475,80 +1565,29 @@ namespace KMC.MissionControl.Controls
                 TextFormatFlags.NoPadding);
         }
 
-        private void OnLinkStateTimerTick(
-            object sender,
-            EventArgs e)
+        private void OnLinkStateTimerTick(object sender, EventArgs e)
         {
-            bool previousSas = IsLampActive("guidance.sas");
-            bool previousLowPower = IsLampActive("power.low");
-            bool previousHeat = IsLampActive("flight.heat");
-            bool previousDocked = IsLampActive("vessel.docked");
-            bool previousLinkOk =
-                IsLampActive(
-                    "comm.link_ok");
-
-            bool previousLinkLost =
-                IsLampActive(
-                    "comm.link_lost");
-
-            _alarmFlashOn =
-                !_alarmFlashOn;
-
-            EvaluateLinkIndicators();
-            EvaluateTimedEventIndicators();
-            EvaluateGuidanceIndicators();
-            EvaluateSystemsIndicators();
-            EvaluateAbortRecommendation();
-            EvaluateMasterIndicators();
-
-            bool linkChanged =
-                previousLinkOk !=
-                    IsLampActive(
-                        "comm.link_ok") ||
-                previousLinkLost !=
-                    IsLampActive(
-                        "comm.link_lost");
-
-            if (linkChanged ||
-                previousSas != IsLampActive("guidance.sas") ||
-                previousLowPower != IsLampActive("power.low") ||
-                previousHeat != IsLampActive("flight.heat") ||
-                previousDocked != IsLampActive("vessel.docked") ||
-                HasUnacknowledgedMasterAlarm() ||
-                IsTimedEventActive(
-                    _stageSeparationUntilUtc) ||
-                IsTimedEventActive(
-                    _srbSeparationUntilUtc) ||
-                _sasStateReceiver.IsSasEnabled ||
-                ReadSystemsState().Online)
-            {
-                Invalidate();
-            }
+            _alarmFlashOn = !_alarmFlashOn;
+            EvaluateLiveIndicators();
+            Invalidate();
         }
 
         private void EvaluateLiveIndicators()
         {
             ClearLiveIndicators();
-
-            bool linkOnline =
-                IsLinkOnline();
-
-            SetLampActive(
-                "comm.link_ok",
-                linkOnline);
-
-            SetLampActive(
-                "comm.link_lost",
-                !linkOnline);
-
-            EvaluateFlightPhaseIndicators();
-            EvaluatePropulsionIndicators();
-            EvaluateTimedEventIndicators();
-            EvaluateGuidanceIndicators();
-            EvaluateResourceIndicators();
-            EvaluateLoadIndicators();
-            EvaluateSystemsIndicators();
-            EvaluateAbortRecommendation();
+            EvaluateLinkIndicators();
+            if (IsLinkOnline())
+            {
+                EvaluateFlightPhaseIndicators();
+                EvaluatePropulsionIndicators();
+                EvaluateTimedEventIndicators();
+                EvaluateGuidanceIndicators();
+                EvaluateResourceIndicators();
+                EvaluateLoadIndicators();
+                EvaluateSystemsIndicators();
+                EvaluateAbortRecommendation();
+            }
+            else ResetEvents();
             EvaluateMasterIndicators();
         }
 
@@ -1563,7 +1602,7 @@ namespace KMC.MissionControl.Controls
 
             SetLampActive(
                 "comm.link_lost",
-                !linkOnline);
+                _hadLiveTelemetry && !linkOnline);
         }
 
         private void UpdateTimedMissionEvents()
@@ -1597,6 +1636,12 @@ namespace KMC.MissionControl.Controls
             SolidFuelTelemetrySnapshot solidFuel =
                 SolidFuelTelemetryStore.GetSnapshot();
 
+            if (!Fresh(solidFuel.TimestampUtc, 2.0) || solidFuel.TimestampUtc < _sessionStartUtc)
+            {
+                _srbTrackingInitialized = false;
+                _srbSeparationUntilUtc = DateTime.MinValue;
+                return;
+            }
             int boosterCount =
                 Math.Max(
                     0,
@@ -1649,7 +1694,7 @@ namespace KMC.MissionControl.Controls
         {
             SetLampActive(
                 "guidance.sas",
-                _sasStateReceiver.IsSasEnabled);
+                _sasStateReceiver.IsEnabledSince(_sessionStartUtc));
         }
 
         private static bool IsTimedEventActive(
@@ -1725,13 +1770,15 @@ namespace KMC.MissionControl.Controls
 
         private void EvaluatePropulsionIndicators()
         {
+            DateTime engineReceivedUtc;
             System.Collections.Generic.Dictionary<
                 uint,
                 EngineStateTelemetry> engines =
-                    EngineStateTelemetryStore.GetSnapshot();
+                    EngineStateTelemetryStore.GetSnapshot(out engineReceivedUtc);
 
             bool hasPerEngineTelemetry =
-                engines.Count > 0;
+                engines.Count > 0 && Fresh(engineReceivedUtc, 2.0) && engineReceivedUtc >= _sessionStartUtc;
+            if (!hasPerEngineTelemetry) engines.Clear();
 
             bool liquidIgnited =
                 false;
@@ -1814,6 +1861,7 @@ namespace KMC.MissionControl.Controls
 
             SetLampActive(
                 "prop.srb_burn",
+                Fresh(solidFuel.TimestampUtc, 2.0) && solidFuel.TimestampUtc >= _sessionStartUtc &&
                 solidFuel.BurningBoosterCount >
                     0);
 
@@ -1894,160 +1942,52 @@ namespace KMC.MissionControl.Controls
 
         private void EvaluateMasterIndicators()
         {
-            bool warningCondition =
-                HasCurrentWarningCondition();
-
-            bool cautionCondition =
-                HasCurrentCautionCondition();
-
-            /*
-             * A new occurrence always re-arms the master alarm, even if an
-             * earlier occurrence was acknowledged.
-             */
-            if (warningCondition &&
-                !_previousWarningCondition)
+            var warnings = new List<string>();
+            var cautions = new List<string>();
+            foreach (string id in new[] { "prop.engine_fault", "comm.link_lost", "prop.flameout", "flight.heat" })
+                if (IsLampActive(id)) warnings.Add("native:" + id);
+            foreach (string id in new[] { "resource.low_lf", "resource.low_ox", "resource.low_mono", "flight.gforce", "power.low" })
+                if (IsLampActive(id)) cautions.Add("native:" + id);
+            AnalysisPipelineResult result;
+            SpacecraftSystemsModel systems = null;
+            if (IsLinkOnline() && EngineeringSnapshotStore.TryGetLatest(out result) && result != null &&
+                result.Snapshot != null && result.Snapshot.SpacecraftSystems != null)
             {
-                _masterWarningLatched =
-                    true;
-
-                _masterWarningAcknowledged =
-                    false;
-
-                _alarmFlashOn =
-                    true;
+                var candidate = result.Snapshot.SpacecraftSystems;
+                if (Fresh(candidate.GeneratedUtc, 4.0) && candidate.GeneratedUtc >= _sessionStartUtc &&
+                    SameVessel(candidate.VesselId, _vesselId)) systems = candidate;
             }
-
-            if (cautionCondition &&
-                !_previousCautionCondition)
+            IntegratedSnapshot = IntegratedCautionWarningAnalyzer.Build(systems);
+            foreach (IntegratedAlertItem item in IntegratedSnapshot.Alerts)
             {
-                _masterCautionLatched =
-                    true;
-
-                _masterCautionAcknowledged =
-                    false;
-
-                _alarmFlashOn =
-                    true;
+                if (item == null || string.IsNullOrEmpty(item.AlertId)) continue;
+                if (item.Severity == IntegratedAlertSeverity.Warning) warnings.Add("system:" + item.AlertId);
+                else if (item.Severity == IntegratedAlertSeverity.Caution) cautions.Add("system:" + item.AlertId);
             }
-
-            if (warningCondition)
-            {
-                _masterWarningLatched =
-                    true;
-            }
-            else if (_masterWarningAcknowledged)
-            {
-                _masterWarningLatched =
-                    false;
-
-                _masterWarningAcknowledged =
-                    false;
-            }
-
-            if (cautionCondition)
-            {
-                _masterCautionLatched =
-                    true;
-            }
-            else if (_masterCautionAcknowledged)
-            {
-                _masterCautionLatched =
-                    false;
-
-                _masterCautionAcknowledged =
-                    false;
-            }
-
-            _previousWarningCondition =
-                warningCondition;
-
-            _previousCautionCondition =
-                cautionCondition;
-
-            SetLampActive(
-                "master.warning",
-                _masterWarningLatched);
-
-            SetLampActive(
-                "master.caution",
-                _masterCautionLatched);
+            bool newWarning = _warnings.Update(warnings);
+            bool newCaution = _cautions.Update(cautions);
+            if (newWarning || newCaution) _alarmFlashOn = true;
+            PublishMasterState();
         }
 
-        private void AcknowledgeMasterAlarms()
+        public void AcknowledgeMasterAlarms()
         {
-            bool warningCondition =
-                HasCurrentWarningCondition();
-
-            bool cautionCondition =
-                HasCurrentCautionCondition();
-
-            if (_masterWarningLatched)
-            {
-                _masterWarningAcknowledged =
-                    true;
-
-                if (!warningCondition)
-                {
-                    _masterWarningLatched =
-                        false;
-
-                    _masterWarningAcknowledged =
-                        false;
-                }
-            }
-
-            if (_masterCautionLatched)
-            {
-                _masterCautionAcknowledged =
-                    true;
-
-                if (!cautionCondition)
-                {
-                    _masterCautionLatched =
-                        false;
-
-                    _masterCautionAcknowledged =
-                        false;
-                }
-            }
-
-            SetLampActive(
-                "master.warning",
-                _masterWarningLatched);
-
-            SetLampActive(
-                "master.caution",
-                _masterCautionLatched);
-
+            EvaluateLiveIndicators();
+            _warnings.Acknowledge();
+            _cautions.Acknowledge();
+            PublishMasterState();
             Invalidate();
         }
 
-        private bool HasCurrentWarningCondition()
+        private void PublishMasterState()
         {
-            return
-                IsLampActive(
-                    "prop.engine_fault") ||
-                IsLampActive(
-                    "comm.link_lost") ||
-                IsLampActive(
-                    "prop.flameout") ||
-                IsLampActive(
-                    "flight.heat");
-        }
-
-        private bool HasCurrentCautionCondition()
-        {
-            return
-                IsLampActive(
-                    "resource.low_lf") ||
-                IsLampActive(
-                    "resource.low_ox") ||
-                IsLampActive(
-                    "resource.low_mono") ||
-                IsLampActive(
-                    "flight.gforce") ||
-                IsLampActive(
-                    "power.low");
+            _masterWarningLatched = _warnings.Latched;
+            _masterCautionLatched = _cautions.Latched;
+            _masterWarningAcknowledged = _warnings.Latched && !_warnings.Unacknowledged;
+            _masterCautionAcknowledged = _cautions.Latched && !_cautions.Unacknowledged;
+            SetLampActive("master.warning", _masterWarningLatched);
+            SetLampActive("master.caution", _masterCautionLatched);
+            if (AlarmStateChanged != null) AlarmStateChanged();
         }
 
         private bool HasUnacknowledgedMasterAlarm()
@@ -2104,13 +2044,7 @@ namespace KMC.MissionControl.Controls
 
         private bool IsLinkOnline()
         {
-            return
-                _lastTelemetryUtc !=
-                    DateTime.MinValue &&
-                DateTime.UtcNow -
-                    _lastTelemetryUtc <
-                TimeSpan.FromSeconds(
-                    2.0);
+            return Fresh(_lastTelemetryUtc, 2.0);
         }
 
         private static bool IsLowResource(

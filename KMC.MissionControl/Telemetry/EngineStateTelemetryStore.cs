@@ -15,6 +15,7 @@ namespace KMC.MissionControl.Telemetry
                     EngineStateTelemetry>();
 
         private static long _revision;
+        private static System.DateTime _receivedUtc;
 
         public static void Publish(
             Dictionary<
@@ -29,7 +30,7 @@ namespace KMC.MissionControl.Telemetry
                         uint,
                         EngineStateTelemetry>();
 
-                _revision++;
+                _revision++; _receivedUtc = System.DateTime.UtcNow;
             }
         }
 
@@ -58,8 +59,14 @@ namespace KMC.MissionControl.Telemetry
             uint,
             EngineStateTelemetry> GetSnapshot()
         {
+            System.DateTime ignored;
+            return GetSnapshot(out ignored);
+        }
+        public static Dictionary<uint, EngineStateTelemetry> GetSnapshot(out System.DateTime receivedUtc)
+        {
             lock (Sync)
             {
+                receivedUtc = _receivedUtc;
                 Dictionary<
                     uint,
                     EngineStateTelemetry> snapshot =
