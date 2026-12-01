@@ -209,6 +209,7 @@ namespace KMC.MissionControl
             _telemetryBuffer = new LatestTelemetryBuffer();
 
             _receiver = new MissionControlReceiver();
+            _missionSummary.SystemsTelemetryProvider = _receiver.GetLatestSystemsTelemetry;
 
             _maneuverQueueTransport =
                 new ManeuverQueueTransport();

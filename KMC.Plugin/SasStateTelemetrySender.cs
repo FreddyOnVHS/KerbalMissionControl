@@ -23,7 +23,7 @@ namespace KMC.Plugin
             0.1f;
 
         private const int SasTelemetryPort =
-            5060;
+            5126;
 
         private const string ProtocolId =
             "KMCSAS1";

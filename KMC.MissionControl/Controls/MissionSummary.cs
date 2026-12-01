@@ -1,4 +1,5 @@
 ﻿using KMC.MissionControl.Models;
+using KMC.MissionControl.Transport;
 using KMC.MissionControl.Telemetry;
 using System;
 using System.Drawing;
@@ -21,10 +22,8 @@ namespace KMC.MissionControl.Controls
         private const int CompactAnnunciatorHeight = 140;
         private const int CompactHostHeightBreakpoint = 1050;
 
-        private const int SasTelemetryPort = 5060;
+        private const int SasTelemetryPort = 5126;
         private const string SasProtocolId = "KMCSAS1";
-        private const int SystemsTelemetryPort = 5061;
-        private const string SystemsProtocolId = "KMCSYS1";
         private const double TimedEventSeconds = 5.0;
 
         private sealed class SasStateReceiver :
@@ -210,194 +209,24 @@ namespace KMC.MissionControl.Controls
             }
         }
 
-        private sealed class SystemsStateReceiver :
-            IDisposable
+        // ECI 1.0.1: use the existing parsed systems sample; no second UDP listener.
+        public Func<SystemsTelemetrySample> SystemsTelemetryProvider { get; set; }
+
+        private SystemsStateSnapshot ReadSystemsState()
         {
-            private readonly object _syncRoot =
-                new object();
-
-            private UdpClient _client;
-            private bool _disposed;
-            private double _electricChargeAmount;
-            private double _electricChargeCapacity;
-            private double _maximumThermalRatio;
-            private bool _docked;
-            private DateTime _lastReceivedUtc =
-                DateTime.MinValue;
-
-            public void Start()
+            SystemsTelemetrySample sample = SystemsTelemetryProvider == null
+                ? null : SystemsTelemetryProvider();
+            if (sample == null) return new SystemsStateSnapshot();
+            double age = (DateTime.UtcNow - sample.ReceivedUtc).TotalSeconds;
+            if (age < 0.0 || age >= 2.0) return new SystemsStateSnapshot();
+            return new SystemsStateSnapshot
             {
-                if (_client != null)
-                {
-                    return;
-                }
-
-                try
-                {
-                    _client =
-                        new UdpClient(
-                            SystemsTelemetryPort);
-
-                    BeginReceive();
-                }
-                catch
-                {
-                    Dispose();
-                }
-            }
-
-            public SystemsStateSnapshot GetSnapshot()
-            {
-                lock (_syncRoot)
-                {
-                    bool online =
-                        DateTime.UtcNow -
-                            _lastReceivedUtc <
-                        TimeSpan.FromSeconds(
-                            2.0);
-
-                    return new SystemsStateSnapshot
-                    {
-                        Online = online,
-                        ElectricChargeAmount =
-                            online
-                                ? _electricChargeAmount
-                                : 0.0,
-                        ElectricChargeCapacity =
-                            online
-                                ? _electricChargeCapacity
-                                : 0.0,
-                        MaximumThermalRatio =
-                            online
-                                ? _maximumThermalRatio
-                                : 0.0,
-                        Docked =
-                            online &&
-                            _docked
-                    };
-                }
-            }
-
-            private void BeginReceive()
-            {
-                UdpClient client =
-                    _client;
-
-                if (client == null ||
-                    _disposed)
-                {
-                    return;
-                }
-
-                try
-                {
-                    client.BeginReceive(
-                        OnReceive,
-                        client);
-                }
-                catch
-                {
-                }
-            }
-
-            private void OnReceive(
-                IAsyncResult result)
-            {
-                UdpClient client =
-                    result.AsyncState as UdpClient;
-
-                if (client == null ||
-                    _disposed)
-                {
-                    return;
-                }
-
-                try
-                {
-                    IPEndPoint endpoint =
-                        new IPEndPoint(
-                            IPAddress.Loopback,
-                            0);
-
-                    byte[] payload =
-                        client.EndReceive(
-                            result,
-                            ref endpoint);
-
-                    string[] parts =
-                        Encoding.UTF8
-                            .GetString(payload)
-                            .Split('|');
-
-                    double amount;
-                    double capacity;
-                    double thermalRatio;
-
-                    if (parts.Length == 5 &&
-                        string.Equals(
-                            parts[0],
-                            SystemsProtocolId,
-                            StringComparison.Ordinal) &&
-                        double.TryParse(
-                            parts[1],
-                            System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            out amount) &&
-                        double.TryParse(
-                            parts[2],
-                            System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            out capacity) &&
-                        double.TryParse(
-                            parts[3],
-                            System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            out thermalRatio))
-                    {
-                        lock (_syncRoot)
-                        {
-                            _electricChargeAmount =
-                                Math.Max(0.0, amount);
-                            _electricChargeCapacity =
-                                Math.Max(0.0, capacity);
-                            _maximumThermalRatio =
-                                Math.Max(0.0, thermalRatio);
-                            _docked =
-                                parts[4] == "1";
-                            _lastReceivedUtc =
-                                DateTime.UtcNow;
-                        }
-                    }
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    BeginReceive();
-                }
-            }
-
-            public void Dispose()
-            {
-                _disposed = true;
-
-                UdpClient client =
-                    _client;
-
-                _client = null;
-
-                if (client != null)
-                {
-                    try
-                    {
-                        client.Close();
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
+                Online = true,
+                ElectricChargeAmount = sample.ElectricChargeAmount,
+                ElectricChargeCapacity = sample.ElectricChargeCapacity,
+                MaximumThermalRatio = sample.MaximumThermalRatio,
+                Docked = sample.IsDocked
+            };
         }
 
         private enum LampColor
@@ -431,12 +260,13 @@ namespace KMC.MissionControl.Controls
 
         private readonly Font _titleFont;
         private readonly Font _lampFont;
+        private readonly Font[] _lampFallbackFonts;
         private readonly Font _smallFont;
         private readonly Timer _lampTestTimer;
         private readonly Timer _linkStateTimer;
         private readonly LampDefinition[] _lamps;
         private readonly SasStateReceiver _sasStateReceiver;
-        private readonly SystemsStateReceiver _systemsStateReceiver;
+
 
         private MissionTelemetry _telemetry;
         private DateTime _lastTelemetryUtc;
@@ -482,11 +312,14 @@ namespace KMC.MissionControl.Controls
                     9.5f,
                     FontStyle.Bold);
 
-            _lampFont =
-                new Font(
-                    "Consolas",
-                    7.5f,
-                    FontStyle.Bold);
+            _lampFont = new Font("Consolas", 11f, FontStyle.Bold);
+            _lampFallbackFonts = new[]
+            {
+                new Font("Consolas", 10f, FontStyle.Bold),
+                new Font("Consolas", 9f, FontStyle.Bold),
+                new Font("Consolas", 8f, FontStyle.Bold),
+                new Font("Consolas", 7.5f, FontStyle.Bold)
+            };
 
             _smallFont =
                 new Font(
@@ -508,10 +341,7 @@ namespace KMC.MissionControl.Controls
 
             _sasStateReceiver.Start();
 
-            _systemsStateReceiver =
-                new SystemsStateReceiver();
 
-            _systemsStateReceiver.Start();
 
             _lampTestTimer =
                 new Timer
@@ -731,10 +561,11 @@ namespace KMC.MissionControl.Controls
                 _linkStateTimer.Dispose();
 
                 _sasStateReceiver.Dispose();
-                _systemsStateReceiver.Dispose();
+
 
                 _titleFont.Dispose();
                 _lampFont.Dispose();
+                foreach (Font font in _lampFallbackFonts) font.Dispose();
                 _smallFont.Dispose();
             }
 
@@ -1428,7 +1259,7 @@ namespace KMC.MissionControl.Controls
             TextRenderer.DrawText(
                 graphics,
                 lamp.Label,
-                _lampFont,
+                SelectLampFont(graphics, lamp.Label, textBounds),
                 textBounds,
                 textColor,
                 TextFormatFlags.HorizontalCenter |
@@ -1436,6 +1267,29 @@ namespace KMC.MissionControl.Controls
                 TextFormatFlags.WordBreak |
                 TextFormatFlags.NoPadding |
                 TextFormatFlags.EndEllipsis);
+        }
+
+        private Font SelectLampFont(Graphics graphics, string label, Rectangle bounds)
+        {
+            if (LampTextFits(graphics, label, bounds, _lampFont)) return _lampFont;
+            foreach (Font font in _lampFallbackFonts)
+                if (LampTextFits(graphics, label, bounds, font)) return font;
+            return _lampFallbackFonts[_lampFallbackFonts.Length - 1];
+        }
+
+        private static bool LampTextFits(Graphics graphics, string label, Rectangle bounds, Font font)
+        {
+            string[] lines = label.Split('\n');
+            int height = 0;
+            foreach (string line in lines)
+            {
+                Size measured = TextRenderer.MeasureText(graphics, line, font,
+                    new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine |
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                if (measured.Width > bounds.Width) return false;
+                height += measured.Height;
+            }
+            return height <= bounds.Height;
         }
 
         private static void DrawDiffusedLensTexture(
@@ -1625,6 +1479,10 @@ namespace KMC.MissionControl.Controls
             object sender,
             EventArgs e)
         {
+            bool previousSas = IsLampActive("guidance.sas");
+            bool previousLowPower = IsLampActive("power.low");
+            bool previousHeat = IsLampActive("flight.heat");
+            bool previousDocked = IsLampActive("vessel.docked");
             bool previousLinkOk =
                 IsLampActive(
                     "comm.link_ok");
@@ -1652,15 +1510,17 @@ namespace KMC.MissionControl.Controls
                         "comm.link_lost");
 
             if (linkChanged ||
+                previousSas != IsLampActive("guidance.sas") ||
+                previousLowPower != IsLampActive("power.low") ||
+                previousHeat != IsLampActive("flight.heat") ||
+                previousDocked != IsLampActive("vessel.docked") ||
                 HasUnacknowledgedMasterAlarm() ||
                 IsTimedEventActive(
                     _stageSeparationUntilUtc) ||
                 IsTimedEventActive(
                     _srbSeparationUntilUtc) ||
                 _sasStateReceiver.IsSasEnabled ||
-                _systemsStateReceiver
-                    .GetSnapshot()
-                    .Online)
+                ReadSystemsState().Online)
             {
                 Invalidate();
             }
@@ -1969,7 +1829,7 @@ namespace KMC.MissionControl.Controls
         private void EvaluateSystemsIndicators()
         {
             SystemsStateSnapshot systems =
-                _systemsStateReceiver.GetSnapshot();
+                ReadSystemsState();
 
             SetLampActive(
                 "power.low",

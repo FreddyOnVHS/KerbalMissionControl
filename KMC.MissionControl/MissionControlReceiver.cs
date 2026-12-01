@@ -1756,6 +1756,11 @@ namespace KMC.MissionControl
             }
         }
 
+        public SystemsTelemetrySample GetLatestSystemsTelemetry()
+        {
+            return _cache.GetSystems();
+        }
+
         private void OnSystemsTelemetryReceived(
             SystemsTelemetrySample systems)
         {
