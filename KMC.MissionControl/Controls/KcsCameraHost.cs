@@ -7,12 +7,13 @@ using System.Windows.Forms;
 
 namespace KMC.MissionControl.Controls
 {
-    // KCS 1.4c: 10 FPS camera capture with measured display throughput.
+    // KCS 1.4d: 720p / 15 FPS camera capture with measured display throughput.
     // Network polling and image updates are serialized on the WinForms UI thread.
     public sealed class KcsCameraHost : Panel
     {
         private static readonly byte[] Magic = { (byte)'K', (byte)'C', (byte)'S', (byte)'3' };
-        private const int MaxFragments = 210;
+        private const int MaxJpegBytes = 1024 * 1024;
+        private const int MaxFragments = (MaxJpegBytes + 1199) / 1200;
         private readonly PictureBox _picture;
         private readonly Label _status;
         private readonly Label _geometry;
@@ -57,7 +58,7 @@ namespace KMC.MissionControl.Controls
             BackColor = Color.FromArgb(6, 18, 24);
             Visible = false;
             Panel header = new Panel { Dock = DockStyle.Top, Height = 127, BackColor = Color.FromArgb(11, 30, 36) };
-            Label title = new Label { Text = "KCS 1.4c / KSP LAYERED CAMERA",
+            Label title = new Label { Text = "KCS 1.4d / KSP LAYERED CAMERA",
                 ForeColor = Color.FromArgb(179, 224, 237), Font = new Font("Consolas", 14f, FontStyle.Bold),
                 Left = 12, Top = 7, AutoSize = true };
             _status = new Label { Text = "WAITING FOR KSP / KCS CAMERA SERVICE",
@@ -115,7 +116,7 @@ namespace KMC.MissionControl.Controls
                 SizeMode = PictureBoxSizeMode.Zoom };
             Controls.Add(_picture);
             Controls.Add(header);
-            _timer = new Timer { Interval = 80 };
+            _timer = new Timer { Interval = 40 };
             _timer.Tick += Tick;
         }
 
@@ -128,7 +129,7 @@ namespace KMC.MissionControl.Controls
                 try
                 {
                     _receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 5061));
-                    _receiver.Client.ReceiveBufferSize = 1024 * 1024;
+                    _receiver.Client.ReceiveBufferSize = 4 * 1024 * 1024;
                     _requests = new UdpClient();
                     ResetRates();
                 }
@@ -169,7 +170,7 @@ namespace KMC.MissionControl.Controls
             try
             {
                 int read = 0;
-                while (_receiver.Available > 0 && read++ < 180)
+                while (_receiver.Available > 0 && read++ < 1024)
                 {
                     IPEndPoint address = new IPEndPoint(IPAddress.Any, 0);
                     byte[] packet = _receiver.Receive(ref address);
@@ -234,7 +235,7 @@ namespace KMC.MissionControl.Controls
                 UpdateRates();
                 string rate = _rateReady ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
                     " / RX {0:0.0} FPS / JPEG {1:0} kbps", _displayFps, _jpegKbps) : " / RX MEASURING";
-                _status.Text = "640x360 / TARGET 10 FPS / Q50" + rate + " / FRAMES: " + _frames +
+                _status.Text = "1280x720 / TARGET 15 FPS / Q50" + rate + " / FRAMES: " + _frames +
                     " / SELECTED " + (_views.SelectedIndex + 1) + " / KSP ACK " +
                     (_confirmedIndex < 0 ? "---" : (_confirmedIndex + 1).ToString()) + " / " + _views.SelectedItem;
             }
@@ -330,7 +331,7 @@ namespace KMC.MissionControl.Controls
         {
             int total = 0;
             foreach (byte[] part in _pieces) total += part.Length;
-            if (total <= 0 || total > 250000) { ResetAssembly(); return; }
+            if (total <= 0 || total > MaxJpegBytes) { ResetAssembly(); return; }
             byte[] jpeg = new byte[total];
             int offset = 0;
             foreach (byte[] part in _pieces)

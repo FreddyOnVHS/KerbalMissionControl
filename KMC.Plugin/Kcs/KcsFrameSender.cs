@@ -9,17 +9,19 @@ using UnityEngine;
 
 namespace KMC.Plugin.Kcs
 {
-    // KCS 1.4c: 10 FPS native KSP multi-layer capture with bounded allocation and capture timing.
+    // KCS 1.4d: 720p / 15 FPS native KSP multi-layer capture with bounded transport.
     // A bounded, loopback-only request/fragment protocol. No Kerbcast dependency.
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class KcsFrameSender : MonoBehaviour
     {
         private const int RequestPort = 5060;
         private const int FramePort = 5061;
-        private const int Width = 640;
-        private const int Height = 360;
+        private const int Width = 1280;
+        private const int Height = 720;
         private const int ChunkPayload = 1200;
-        private const float CapturePeriod = 0.1f;
+        private const int MaxJpegBytes = 1024 * 1024;
+        private const int MaxFragments = (MaxJpegBytes + ChunkPayload - 1) / ChunkPayload;
+        private const float CapturePeriod = 1f / 15f;
         private const float RequestExpiry = 2.5f;
         private const float CatalogPeriod = 1f;
         private float _lastCatalog = -100f;
@@ -69,7 +71,7 @@ namespace KMC.Plugin.Kcs
                 _frameTarget = new IPEndPoint(IPAddress.Loopback, FramePort);
                 GameEvents.onGameSceneLoadRequested.Add(OnSceneLoadRequested);
                 _eventSubscribed = true;
-                Debug.Log("[KCS] 1.4c KSP multi-layer camera service ready");
+                Debug.Log("[KCS] 1.4d KSP multi-layer camera service ready");
             }
             catch (Exception ex)
             {
@@ -405,9 +407,9 @@ namespace KMC.Plugin.Kcs
 
         private void SendFragments(byte[] jpeg, int cameraIndex)
         {
-            if (jpeg == null || jpeg.Length == 0 || jpeg.Length > 250000 || _frames == null) return;
+            if (jpeg == null || jpeg.Length == 0 || jpeg.Length > MaxJpegBytes || _frames == null) return;
             int count = (jpeg.Length + ChunkPayload - 1) / ChunkPayload;
-            if (count <= 0 || count > 210) return;
+            if (count <= 0 || count > MaxFragments) return;
             uint id = ++_frameId;
             // One reusable datagram buffer per frame instead of one managed allocation
             // per fragment. UdpClient.Send completes the synchronous copy before reuse.
